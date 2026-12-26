@@ -199,15 +199,17 @@ function check(){const t=N.text.trim();if(!t&&!N.img)return err('Type the tyre f
  if(hit.length){N.hit=hit;N.at='have';add();return scrollTo(0,0)}ask()}
 async function ask(){try{const j=await call('ask',{text:N.text.trim(),img:N.img||''},'Saving…');res=j.v;add();scrollTo(0,0)}catch(x){err(errT(x))}}
 function car(){$('v').innerHTML=`<div class="stack">${BACK}<h2>Add a vehicle</h2><div class="f"><label>Make<input id="cm" placeholder="Mitsubishi" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="40" value="${h(V.make)}"><div class="dd" id="lm" hidden></div></label><label>Model<input id="cd" placeholder="Canter" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="40" value="${h(V.model)}"><div class="dd" id="ld" hidden></div></label></div><p class="err" id="ne" role="alert"></p><button class="pri" id="cs">Send</button></div><div id="rq"></div>`;reqs();
- const makes=()=>[...new Set(list.V.map(x=>x[0]))].sort(),models=()=>[...new Set(list.V.filter(x=>sq_(x[0])===sq_(V.make)).map(x=>x[1]))].sort();
+ const makes=()=>[...new Set(list.V.map(x=>x[0]))].sort(),models=()=>[...new Set(list.V.filter(x=>isMake(x[0],V.make)).map(x=>x[1]))].sort();
  sug('cm','lm',makes,v=>V.make=v,()=>$('cd').focus());sug('cd','ld',models,v=>V.model=v);
  $('cm').addEventListener('keydown',e=>{if(e.key==='Enter')$('cd').focus()});$('cd').addEventListener('keydown',e=>{if(e.key==='Enter')carGo()});$('cs').onclick=carGo;$('v').querySelector('.back').onclick=back}
 /* suggestions only while typing, and only when something matches */
 function sug(inp,box,opts,set,next){const I=$(inp),B=$(box),hide=()=>B.hidden=true;
  I.oninput=()=>{set(I.value);const q=sq_(I.value),L=q?opts().filter(o=>sq_(o).includes(q)).sort((a,b)=>sq_(b).startsWith(q)-sq_(a).startsWith(q)).slice(0,6):[];if(!L.length||L.length===1&&sq_(L[0])===q)return hide();B.innerHTML=L.map(o=>`<button type="button" data-o="${h(o)}">${h(o)}</button>`).join('');B.hidden=false};
  I.onblur=()=>setTimeout(hide,150);B.onmousedown=e=>e.preventDefault();B.onclick=e=>{const b=e.target.closest('button');e.preventDefault();if(!b)return;I.value=b.dataset.o;set(I.value);hide();next&&next()}}
+/* Mitsubishi is also Mitsubishi Fuso, Mercedes is also Mercedes-Benz */
+const isMake=(m,t)=>sq_(m)===sq_(t)||sq_(t).length>3&&sq_(m).startsWith(sq_(t));
 async function carGo(){const a=(V.make||'').trim(),b=(V.model||'').trim();if(!a||!b)return err(a?'Type the model.':'Type the make.');
- const hit=list.V.find(x=>sq_(x[0])===sq_(a)&&[sq_(b),sq_(a+b)].includes(sq_(x[1]))||sq_(x[0]+x[1])===sq_(b));if(hit){res={s:'exists',name:hit.join(' ')};add();return scrollTo(0,0)}
+ const same=x=>[sq_(b),sq_(a+b)].includes(sq_(x[1])),hit=list.V.find(x=>sq_(x[0])===sq_(a)&&same(x)||sq_(x[0]+x[1])===sq_(b))||list.V.find(x=>isMake(x[0],a)&&same(x));if(hit){res={s:'exists',name:hit.join(' ')};add();return scrollTo(0,0)}
  try{const j=await call('add',{item:{make:a,model:b,kind:'V'}},'Sending…');res=j.v;add();scrollTo(0,0)}catch(x){err(errT(x))}}
 function result(){const r=res,C={exists:['ok','Already in Odoo'],wait:['ok',r.dup?'Already requested':'Your request has been submitted'],check:['ok',r.dup?'Already requested':'Your request has been submitted'],size:['w',r.name+' is not a real size']}[r.s];let x='';
  if(r.s==='exists')x=(r.archived?'<p>It is archived in Odoo. Report it as an issue.</p>':'')+'<button data-a="copy">Copy the name</button>';
