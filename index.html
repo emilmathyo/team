@@ -199,8 +199,8 @@ function check(){const t=N.text.trim();if(!t&&!N.img)return err('Type the tyre f
  if(hit.length){N.hit=hit;N.at='have';add();return scrollTo(0,0)}ask()}
 async function ask(){try{const j=await call('ask',{text:N.text.trim(),img:N.img||''},'Saving…');res=j.v;add();scrollTo(0,0)}catch(x){err(errT(x))}}
 function car(){$('v').innerHTML=`<div class="stack">${BACK}<h2>Add a vehicle</h2><div class="f"><label>Make<input id="cm" placeholder="Mitsubishi" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="40" value="${h(V.make)}"><div class="dd" id="lm" hidden></div></label><label>Model<input id="cd" placeholder="Canter" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="40" value="${h(V.model)}"><div class="dd" id="ld" hidden></div></label></div><p class="err" id="ne" role="alert"></p><button class="pri" id="cs">Send</button></div><div id="rq"></div>`;reqs();
- const makes=[...new Set(list.V.map(x=>x[0]))].sort(),models=()=>[...new Set(list.V.filter(x=>sq_(x[0])===sq_(V.make)).map(x=>x[1]))].sort();
- sug('cm','lm',()=>makes,v=>V.make=v,()=>$('cd').focus());sug('cd','ld',models,v=>V.model=v);
+ const makes=()=>[...new Set(list.V.map(x=>x[0]))].sort(),models=()=>[...new Set(list.V.filter(x=>sq_(x[0])===sq_(V.make)).map(x=>x[1]))].sort();
+ sug('cm','lm',makes,v=>V.make=v,()=>$('cd').focus());sug('cd','ld',models,v=>V.model=v);
  $('cm').addEventListener('keydown',e=>{if(e.key==='Enter')$('cd').focus()});$('cd').addEventListener('keydown',e=>{if(e.key==='Enter')carGo()});$('cs').onclick=carGo;$('v').querySelector('.back').onclick=back}
 /* suggestions only while typing, and only when something matches */
 function sug(inp,box,opts,set,next){const I=$(inp),B=$(box),hide=()=>B.hidden=true;
@@ -290,7 +290,7 @@ function users(){const m=$('m');if(!U){m.innerHTML=`<div class="stack" style="ma
 
 /* ---- start ---- */
 const s=ls.get('tm_s');if(!API&&!window.DEMO)$('pinErr').textContent='This page is not connected yet.';
-else if(s&&s.exp>Date.now()&&s.me?.me){tok=s.tok;exp=s.exp;S=s.me;$('pin').hidden=true;back_();call('state').then(()=>{if(calm())draw();else reqs2()}).catch(()=>{})}else ls.set('tm_s',null);
+else if(s&&s.exp>Date.now()&&s.me?.me){tok=s.tok;exp=s.exp;S=s.me;list=ls.get('tm_l')||list;$('pin').hidden=true;back_();call('state').then(()=>{if(calm())draw();else reqs2()}).catch(()=>{})}else ls.set('tm_s',null);
 const calm=()=>!typing()&&!Object.keys(pk).length&&(view==='home'||view==='odoo'&&(tab==='dash'&&!Object.keys(ed).length));
 const reqs2=()=>{if($('rq')&&!$('rq').contains(document.activeElement)&&!Object.keys(pk).length)reqs()};
 const typing=()=>/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
