@@ -67,7 +67,7 @@ main{max-width:860px;margin:0 auto;padding:18px 16px 80px}
 <div id="pin"><div class="in"><img src="logo.png" alt="mathyo tyres"><h1>Enter your PIN</h1><div class="dots" id="dots" aria-hidden="true"><i></i><i></i><i></i><i></i></div><p id="pinErr" role="status"></p>
 <div class="keys" id="keys"><button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button><button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button><button data-k="c" class="sm">Clear</button><button data-k="0">0</button><button data-k="b" class="sm" aria-label="Delete">←</button></div></div></div>
 <div id="busy" role="status" hidden><div><i></i><span id="busyT"></span></div></div><div id="toast" role="status" hidden></div>
-<script src="config.js?v=65f6f923"></script>
+<script src="config.js?v=d82a8fcf"></script>
 <!--DEMO-->
 <script>
 {
@@ -254,9 +254,11 @@ function reqs(){const E=$('rq');if(!E)return;const T=tab==='add',me=S.me.name,Q=
 
 /* ---- manager dashboard ---- */
 let dt='D',ed={};
+/* on a computer the check opens in the Claude app, where Emil is logged in. Phones and iPads use the normal link. */
+const APP=!!window.CHECK_APP&&/Macintosh|Windows/.test(navigator.userAgent)&&!(navigator.maxTouchPoints>1&&/Mac/.test(navigator.userAgent));
 function dash(){const O=open_(),N=S.notes.filter(x=>x.st!=='Fixed'&&x.st!=='Closed'),A=S.items.filter(x=>x.st==='added'),wk=A.filter(x=>Date.now()-new Date(x.done)<6048e5),W=S.items.filter(x=>x.st==='wait');
  $('v').innerHTML=`<div class="k"><div><b>${S.wait||0}</b><span>to check</span></div><div><b>${O.length}</b><span>to decide</span></div><div><b>${wk.length}</b><span>added this week</span></div><div><b>${N.length}</b><span>reported issues</span></div></div>
- ${S.wait||S.answered?`<div class="it" style="margin-bottom:16px"><ul class="list">${W.map(x=>`<li class="row" data-id="${h(x.id)}" style="padding:4px 0;border:0"><span class="g">${h(x.name)} <span class="mute">${h(x.by)}</span></span><button data-a="no" class="back">Remove</button></li>`).join('')}</ul>${S.answered?'<p>Adding what Claude found…</p>':S.checker&&window.CHECK_URL?`<a class="pri btn" href="${h(window.CHECK_URL)}" target="_blank" rel="noopener">Check ${S.wait===1?'it':'all '+S.wait} with Claude</a>`:'<p class="mute">Waiting for the next check.</p>'}</div>`:''}
+ ${S.wait||S.answered?`<div class="it" style="margin-bottom:16px"><ul class="list">${W.map(x=>`<li class="row" data-id="${h(x.id)}" style="padding:4px 0;border:0"><span class="g">${h(x.name)} <span class="mute">${h(x.by)}</span></span><button data-a="no" class="back">Remove</button></li>`).join('')}</ul>${S.answered?'<p>Adding what Claude found…</p>':S.checker&&window.CHECK_URL?`<a class="pri btn" ${APP?`href="${h(window.CHECK_APP)}"`:`href="${h(window.CHECK_URL)}" target="_blank" rel="noopener"`}>Check ${S.wait===1?'it':'all '+S.wait} with Claude</a>${APP?`<p class="mute">Opens the Claude app. <a href="${h(window.CHECK_URL)}" target="_blank" rel="noopener">Use the browser</a></p>`:''}`:'<p class="mute">Waiting for the next check.</p>'}</div>`:''}
  <div class="row seg" id="ds" style="margin-bottom:14px">${[['D','To decide',O.length],['P','Reported issues',notes_().length],['A','History','']].map(([k,l,n])=>`<button data-k="${k}" aria-pressed="${k===dt}">${l}${n?' '+n:''}</button>`).join('')}<button id="sy" style="margin-left:auto">Refresh from Odoo</button></div><div id="dl" class="stack"></div>`;
  $('v').querySelector('.it .list')?.addEventListener('click',dClick);
  $('ds').onclick=async e=>{const b=e.target.closest('button');if(b?.dataset.k){dt=b.dataset.k;dash()}else if(b){try{const j=await call('sync',{},'Copying the lists from Odoo. This can take a minute…');dash();toast('Odoo has '+j.msg+'.')}catch(x){fail(x)}}};
