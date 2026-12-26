@@ -274,18 +274,16 @@ function car_(d, me, boss) {
   if (!mk) return say('fix', { field: 'make', msg: 'Which make is it? For example Toyota.' });
   if (!md) return say('fix', { field: 'model', msg: 'Which model is it? For example Hilux.' });
   const makes = odoo_('fleet.vehicle.model.brand', 'search_read', all_({ domain: [], fields: ['name'], limit: 5000 })), br = makes.filter(x => sq_(x.name) === sq_(mk))[0];
-  if (!br && !boss) { const n = near_(mk, makes.map(x => x.name)); if (n.length && !d.sure) return say('fix', { field: 'make', msg: 'I do not know ' + mk + '. Did you mean:', near: n, sure: 1 }); }
   if (br) mk = br.name;
   const L = odoo_('fleet.vehicle.model', 'search_read', all_({ domain: [], fields: ['name', 'brand_id', 'active'], limit: 10000 })), nm = x => (x.brand_id ? x.brand_id[1] + ' ' : '') + x.name;
   const mine = br ? L.filter(x => x.brand_id && x.brand_id[0] === br.id) : [], full = sq_(mk + md), name = mk + ' ' + md;
   const same = L.filter(x => sq_(nm(x)) === full || (mine.indexOf(x) >= 0 && [sq_(md), full].indexOf(sq_(x.name)) >= 0))[0];
   if (same) return say('exists', { name: nm(same), id: same.id, archived: same.active === false });
-  const n = near_(md, mine.map(x => x.name)); if (n.length && !d.sureP && !boss) return say('fix', { field: 'model', msg: 'Odoo does not have ' + name + '. Did you mean:', near: n, sure: 1 });
+  if (!boss && !d.real) return say('ask', { name: name, make: mk, model: md, makes: br ? [] : makes.map(x => x.name), models: mine.map(x => x.name).slice(0, 300) }); // taken as it was typed, Claude checks the spelling later
   const close = mine.filter(x => sq_(x.name).length > 1 && (sq_(md).indexOf(sq_(x.name)) >= 0 || sq_(x.name).indexOf(sq_(md)) >= 0));
   if (close.length && !d.diff) return say('similar', { name: name, list: close.slice(0, 8).map(x => ({ name: nm(x), id: x.id })) });
   if (!boss) {
     if (!br) return say('check', { name: name, msg: 'The make ' + mk + ' is new.' });
-    if (!d.real) return say('ask', { name: name, make: mk, model: md });
     if (!quota_('add_' + sq_(me.name), ADDS_A_DAY)) return say('check', { name: name, msg: 'More than ' + ADDS_A_DAY + ' were added today.' });
   }
   const bid = br ? br.id : odoo_('fleet.vehicle.model.brand', 'create', { vals_list: [{ name: mk }] })[0];
@@ -324,7 +322,7 @@ function tyrePrompt_(text, note, K, L) {
   return 'You find the exact name of a tyre for the product list of a tyre shop in Dubai. A worker typed it quickly: words can be missing, short, in the wrong order or misspelled. ' + DATA + '\n\nWORKER TYPED: ' + JSON.stringify(text) + (note ? '\nTHE WORKER THEN SAID: ' + JSON.stringify(note) : '') + (L.p ? '\nSIZE AS I READ IT: ' + L.p.label : '') + (L.brand ? '\nBRAND AS I READ IT: ' + L.brand : '')
     + '\nBRANDS IN OUR LIST: ' + K.brands.join(', ') + (models.length ? '\nMODEL NAMES OF THIS BRAND AS WE WRITE THEM: ' + models.join('; ') : '') + (same.length ? '\nALREADY IN OUR LIST IN THIS SIZE: ' + same.join('; ') : '') + LOOK;
 }
-const carPrompt_ = v => 'A tyre shop in Dubai wants to add this vehicle to its list. Make: ' + JSON.stringify(v.make) + ', model: ' + JSON.stringify(v.model) + '. ' + DATA + ' Search the web. Is this a real vehicle model sold by this make, with no year, colour, engine or plate in the name? Give the correct spelling of make and model. End with only this JSON and nothing after it: {"real":"yes"|"no"|"unsure","make":"","model":""}';
+const carPrompt_ = v => 'A tyre shop in Dubai wants to add this vehicle to its list. Make: ' + JSON.stringify(v.make) + ', model: ' + JSON.stringify(v.model) + '. ' + DATA + ' Search the web. Is this a real vehicle model sold by this make, with no year, colour, engine or plate in the name? Give the correct spelling of make and model, exactly as in our list when it is the same one.' + (v.makes.length ? ' MAKES IN OUR LIST: ' + v.makes.join(', ') + '.' : '') + (v.models.length ? ' MODELS OF THIS MAKE IN OUR LIST: ' + v.models.join(', ') + '.' : '') + ' End with only this JSON and nothing after it: {"real":"yes"|"no"|"unsure","make":"","model":""}';
 /* one row in Requests, and one in Checks when Claude has to look. Without a prompt it goes straight to a manager. */
 function queue_(kind, name, d, photo, prompt, me) {
   const same = rows_('Requests', 8).filter(r => (!r[7] || OPEN[r[7]]) && r[3] === kind && key_(r[4]) === key_(name))[0], v = { s: prompt ? 'wait' : 'check', name: name, msg: d.why || '' };
@@ -383,7 +381,7 @@ function finish_() {
     if (r[3] === 'V') {
       const k = { make: cut_(j.make, 40), model: cut_(j.model, 40) };
       if (j.real !== 'yes' || !k.make || !k.model) { d.why = j.real === 'no' ? 'Claude says this is not a real model.' : 'Claude is not sure about this model.'; setReq_(n, r[4], d, '', ''); }
-      else if (sq_(k.make) === sq_(d.make) && sq_(k.model) === sq_(d.model)) put_one_(n, r, d, { d: k });
+      else if (sq_(k.make + k.model) === sq_(d.make + d.model) || near_(k.make + k.model, [d.make + d.model]).length || rows_('Odoo vehicles', 2).some(x => sq_(x[0] + x[1]) === sq_(k.make + k.model))) put_one_(n, r, d, { d: k });
       else { d.keep = [{ d: k }]; d.cards = [{ i: 0, name: k.make + ' ' + k.model }]; setReq_(n, r[4], d, 'pick', ''); }
       return { ok: true, s: 'done' };
     }

@@ -42,6 +42,7 @@ main{max-width:860px;margin:0 auto;padding:18px 16px 80px}
 .cam input{position:absolute;inset:0;opacity:0;min-height:0;padding:0;cursor:pointer}.cam svg{width:20px;height:20px}.cam:focus-within{outline:3px solid var(--ink);outline-offset:2px}
 .list{list-style:none;margin:0;padding:0}.list li{border-top:1px solid var(--line);padding:12px 0}
 .hit{display:flex;gap:12px;align-items:center;width:100%;border:0;border-radius:0;text-align:left;padding:4px 0;font-weight:600;min-height:44px}.hit span{flex:1;overflow-wrap:anywhere}.hit em{font-style:normal;font-size:14px;color:var(--ok);font-weight:700;white-space:nowrap}
+.dd{border:1px solid var(--line);border-radius:10px;margin-top:4px;overflow:hidden}.dd button{display:block;width:100%;border:0;border-radius:0;text-align:left;font-weight:500;font-size:15px}.dd button+button{border-top:1px solid var(--line)}
 .f{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:14px}
 .tick{display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px;font-weight:400}.tick input{width:20px;height:20px;min-height:0;margin:0;accent-color:var(--ink)}
 .res{border-radius:12px;padding:16px;border:1px solid var(--line);border-left:4px solid var(--ink);display:grid;gap:10px}.res h2{font-size:17px}.res .nm{font-size:15px;font-weight:600;overflow-wrap:anywhere}
@@ -197,25 +198,28 @@ function check(){const t=N.text.trim();if(!t&&!N.img)return err('Type the tyre f
  if(!L.brand&&!N.asked&&!N.img){N.at='brand';return add()}
  if(hit.length){N.hit=hit;N.at='have';add();return scrollTo(0,0)}ask()}
 async function ask(){try{const j=await call('ask',{text:N.text.trim(),img:N.img||''},'Saving…');res=j.v;add();scrollTo(0,0)}catch(x){err(errT(x))}}
-function car(bad){$('v').innerHTML=`<div class="stack">${BACK}<h2>Add a vehicle</h2><div class="f"><label>Make<input id="cm" list="dm" autocomplete="off" maxlength="40" placeholder="Toyota" value="${h(V.make)}"></label><label>Model<input id="cd" list="dd" autocomplete="off" maxlength="40" placeholder="Hilux" value="${h(V.model)}"></label></div><datalist id="dm">${[...new Set(list.V.map(x=>x[0]))].map(b=>`<option value="${h(b)}">`).join('')}</datalist><datalist id="dd"></datalist><p class="err" id="ne" role="alert">${h(bad)}</p><button class="pri" id="cs">Check</button></div>`;
- const m=()=>$('dd').innerHTML=list.V.filter(x=>sq_(x[0])===sq_(V.make)).map(x=>`<option value="${h(x[1])}">`).join('');m();const w=()=>{delete V.sure;delete V.sureP;delete V.diff};
- $('cm').oninput=e=>{V.make=e.target.value;w();m()};$('cd').oninput=e=>{V.model=e.target.value;w()};$('cd').onkeydown=e=>{if(e.key==='Enter')carGo()};$('cs').onclick=carGo;$('v').querySelector('.back').onclick=back}
-async function carGo(){try{const j=await call('add',{item:{...V,kind:'V'}},'Checking Odoo…');res=j.v;if(res.s==='fix'&&!res.near?.length){const m=res.msg;res=null;return car(m)}add();scrollTo(0,0)}catch(x){err(errT(x))}}
-function result(){const r=res,C={exists:['ok','Already in Odoo'],wait:['ok',r.dup?'Already requested':'Your request has been submitted'],check:['ok',r.dup?'Already requested':'Your request has been submitted'],similar:['w','Is it one of these?'],fix:['w',r.msg],size:['w',r.name+' is not a real size']}[r.s];let x='';
+function car(){$('v').innerHTML=`<div class="stack">${BACK}<h2>Add a vehicle</h2><div class="f"><label>Make<input id="cm" placeholder="Mitsubishi" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="40" value="${h(V.make)}"><div class="dd" id="lm" hidden></div></label><label>Model<input id="cd" placeholder="Canter" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="40" value="${h(V.model)}"><div class="dd" id="ld" hidden></div></label></div><p class="err" id="ne" role="alert"></p><button class="pri" id="cs">Send</button></div><div id="rq"></div>`;reqs();
+ const makes=[...new Set(list.V.map(x=>x[0]))].sort(),models=()=>[...new Set(list.V.filter(x=>sq_(x[0])===sq_(V.make)).map(x=>x[1]))].sort();
+ sug('cm','lm',()=>makes,v=>V.make=v,()=>$('cd').focus());sug('cd','ld',models,v=>V.model=v);
+ $('cm').addEventListener('keydown',e=>{if(e.key==='Enter')$('cd').focus()});$('cd').addEventListener('keydown',e=>{if(e.key==='Enter')carGo()});$('cs').onclick=carGo;$('v').querySelector('.back').onclick=back}
+/* suggestions only while typing, and only when something matches */
+function sug(inp,box,opts,set,next){const I=$(inp),B=$(box),hide=()=>B.hidden=true;
+ I.oninput=()=>{set(I.value);const q=sq_(I.value),L=q?opts().filter(o=>sq_(o).includes(q)).sort((a,b)=>sq_(b).startsWith(q)-sq_(a).startsWith(q)).slice(0,6):[];if(!L.length||L.length===1&&sq_(L[0])===q)return hide();B.innerHTML=L.map(o=>`<button type="button" data-o="${h(o)}">${h(o)}</button>`).join('');B.hidden=false};
+ I.onblur=()=>setTimeout(hide,150);B.onmousedown=e=>e.preventDefault();B.onclick=e=>{const b=e.target.closest('button');e.preventDefault();if(!b)return;I.value=b.dataset.o;set(I.value);hide();next&&next()}}
+async function carGo(){const a=(V.make||'').trim(),b=(V.model||'').trim();if(!a||!b)return err(a?'Type the model.':'Type the make.');
+ const hit=list.V.find(x=>sq_(x[0])===sq_(a)&&[sq_(b),sq_(a+b)].includes(sq_(x[1]))||sq_(x[0]+x[1])===sq_(b));if(hit){res={s:'exists',name:hit.join(' ')};add();return scrollTo(0,0)}
+ try{const j=await call('add',{item:{make:a,model:b,kind:'V'}},'Sending…');res=j.v;add();scrollTo(0,0)}catch(x){err(errT(x))}}
+function result(){const r=res,C={exists:['ok','Already in Odoo'],wait:['ok',r.dup?'Already requested':'Your request has been submitted'],check:['ok',r.dup?'Already requested':'Your request has been submitted'],size:['w',r.name+' is not a real size']}[r.s];let x='';
  if(r.s==='exists')x=(r.archived?'<p>It is archived in Odoo. Report it as an issue.</p>':'')+'<button data-a="copy">Copy the name</button>';
  if(r.s==='wait')x=`<p>It is not in Odoo yet. ${r.dup?h(r.dup)+' already sent it.':'You can follow it in the list below.'}</p>`;
  if(r.s==='check')x=`<p>${h(r.msg)} ${r.dup?h(r.dup)+' already sent it.':'You can follow it in the list below.'}</p>`;
- if(r.s==='similar')x=`${r.list.map((o,i)=>`<button data-i="${i}">${h(o.name)}</button>`).join('')}<button class="pri" data-a="diff">No, add ${h(r.name)}</button>`;
- if(r.s==='fix')x=`${r.near.map((o,i)=>`<button data-n="${i}">${h(o)}</button>`).join('')}<button data-a="sure">No, mine is correct</button>`;
  if(r.s==='size')x=`<p>${r.near.length?'Did you mean:':'Look at the tyre again.'}</p>${r.near.map((o,i)=>`<button data-z="${i}">${h(o)}</button>`).join('')}`;
  const end=['exists','wait','check'].includes(r.s);
  $('v').innerHTML=`<div class="stack">${end?'':BACK}<div class="res ${C[0]}" role="status"><h2>${h(C[1])}</h2>${end?`<p class="nm">${h(r.name)}</p>`:''}${x}</div>${end?`<div class="row"><button class="pri" data-a="new">Add another</button><button data-a="done">Done</button></div>`:''}</div><div id="rq"></div>`;if(end)reqs();
  $('v').firstChild.onclick=e=>{const d=e.target.closest('button')?.dataset;if(!d)return;
-  if(d.i){res={s:'exists',...r.list[d.i]};return add()}
-  if(d.n){V[r.field]=r.near[d.n];res=null;return carGo()}
   if(d.z){N.text=[r.near[d.z],N.L.load,N.L.brand,...N.L.words].filter(Boolean).join(' ');N.at='box';res=null;add();return check()}
   if(d.a==='copy')navigator.clipboard?.writeText(r.name).then(()=>toast('Copied.'),()=>toast(r.name));
-  if(d.a==='diff'){V.diff=true;carGo()}if(d.a==='sure'){V[r.field==='model'?'sureP':'sure']=true;carGo()}if(d.a==='back')back();if(d.a==='new'){res=null;ny();add();$('v').querySelector('input').focus()}if(d.a==='done'){res=null;ak='';ny();add()}}}
+  if(d.a==='back')back();if(d.a==='new'){res=null;ny();add();$('v').querySelector('input').focus()}if(d.a==='done'){res=null;ak='';ny();add()}}}
 
 /* ---- report an issue ---- */
 let fb=null;
