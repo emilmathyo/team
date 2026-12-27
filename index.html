@@ -56,7 +56,8 @@ main{max-width:860px;margin:0 auto;padding:18px 16px 80px}
 #pinErr{min-height:1.5em;margin:12px 0;font-weight:600}.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.keys button{border:1px solid #444;background:#1c1c1c;color:#fff;font:500 22px "Space Grotesk",sans-serif;min-height:60px;padding:0}.keys .sm{font-size:14px;background:none}
 #busy{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:30;display:grid;place-items:center}#busy div{background:#111;color:#fff;border:1px solid #555;border-radius:18px;padding:18px 22px;display:grid;justify-items:center;gap:10px;font-weight:600;text-align:center;max-width:280px}
 #busy i{width:28px;height:28px;border-radius:50%;border:4px solid #fff;border-top-color:#555;animation:r 1s linear infinite}@keyframes r{to{rotate:360deg}}
-@media (prefers-reduced-motion:reduce){#busy i{animation-duration:3s}}
+#sy{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:132px}#sy svg{width:18px;height:18px}#sy:disabled{opacity:1;cursor:default}#sy.run svg{animation:r .9s linear infinite}#sy.done{background:#0b6248;border-color:#0b6248;color:#fff}
+@media (prefers-reduced-motion:reduce){#busy i,#sy.run svg{animation-duration:3s}}
 #toast{position:fixed;left:50%;bottom:20px;translate:-50% 0;background:#111;color:#fff;border:1px solid #777;border-radius:14px;padding:12px 20px;z-index:40;width:max-content;max-width:calc(100vw - 32px)}
 </style>
 </head>
@@ -259,7 +260,7 @@ function reqs(){const E=$('rq');if(!E)return;const T=tab==='add',me=S.me.name,Q=
  E.onclick=choice;wirePick()}
 
 /* ---- manager dashboard ---- */
-let dt='D',ed={},ck='',rfr='';
+let dt='D',ed={},ck='',rfr='',rfm='',rft;
 /* without the background check, the button opens Emil's Claude page. On a computer that is the Claude app, where he is logged in. */
 const APP=!!window.CHECK_APP&&/Macintosh|Windows/.test(navigator.userAgent)&&!(navigator.maxTouchPoints>1&&/Mac/.test(navigator.userAgent));
 const clock=a=>{const d=new Date(a);return isNaN(d)?'':(d.toDateString()===new Date().toDateString()?'':day(a)+', ')+d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})};
@@ -274,13 +275,13 @@ function checkCard(){const W=S.items.filter(x=>x.st==='wait'),now=S.ran&&Date.no
 async function runCheck(){ck='Starting…';dt='D';dash();try{await call('check');ck=''}catch(x){ck='';dash();return fail(x)}dash()}
 const SX=x=>x.st==='Fixed'||x.st==='Closed'?['ok','Fixed']:x.st==='New'?['b','Open']:['w','In process'];
 function dash(){const O=open_(),I=S.notes.filter(x=>SX(x)[0]!=='ok'),W=S.items.filter(x=>x.st==='wait'),n_=k=>W.filter(x=>x.kind===k).length;
- $('v').innerHTML=`<div class="row" style="margin-bottom:12px"><span class="g mute" role="status">${rfr||(S.ver?'Odoo lists updated '+h(clock(S.ver)):'')}</span><button class="pri" id="sy"${rfr?' disabled':''}>↻ Refresh</button></div>
+ $('v').innerHTML=`<div class="row" style="margin-bottom:12px"><span class="g ${rfr==='done'?'st ok':'mute'}" role="status">${rfr==='run'?'Copying the lists from Odoo. This can take a minute.':rfr==='done'?'Up to date: '+h(rfm)+'.':S.ver?'Odoo lists updated '+h(clock(S.ver)):''}</span><button class="pri ${rfr}" id="sy"${rfr==='run'?' disabled':''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${rfr==='done'?'M4 13l5 5L20 6':'M20 12a8 8 0 1 1-2.500-5.800M20 3v5h-5'}"/></svg>${rfr==='run'?'Refreshing…':rfr==='done'?'Refreshed':'Refresh'}</button></div>
  <div class="k"><div><b>${n_('T')}</b><span>tyre sizes to check</span></div><div><b>${n_('V')}</b><span>vehicles to check</span></div><div><b>${O.length}</b><span>to decide</span></div><div><b>${I.length}</b><span>open issues</span></div></div>
  ${checkCard()}
  <div class="row seg" id="ds" style="margin-bottom:14px">${[['D','To decide',O.length],['P','Reported issues',I.length],['A','History','']].map(([k,l,n])=>`<button data-k="${k}" aria-pressed="${k===dt}">${l}${n?' '+n:''}</button>`).join('')}</div><div id="dl" class="stack"></div>`;
  $('cc')?.addEventListener('click',e=>e.target.closest('[data-a="check"]')?runCheck():dClick(e));
  $('ds').onclick=e=>{const k=e.target.closest('button')?.dataset.k;if(k){dt=k;dash()}};
- $('sy').onclick=async()=>{rfr='Copying the lists from Odoo…';dash();try{await call('sync');rfr=''}catch(x){rfr='';fail(x)}if(view==='odoo'&&tab==='dash')dash()};
+ $('sy').onclick=async()=>{const show=()=>{if(view==='odoo'&&tab==='dash')dash()};clearTimeout(rft);rfr='run';dash();try{const j=await call('sync');rfm=j.msg;rfr='done';rft=setTimeout(()=>{rfr='';if(calm())show()},6000)}catch(x){rfr='';toast('Odoo did not refresh. '+errT(x))}show()};
  $('dl').onclick=e=>choice(e)||dClick(e);$('dl').oninput=e=>{const c=e.target.closest('[data-id]'),k=e.target.dataset.e;if(c&&k)(ed[c.dataset.id]=ed[c.dataset.id]||{})[k]=e.target.type==='checkbox'?e.target.checked:e.target.value};
  const oldE=x=>(x.old||[]).map(o=>`<p class="st w">Wrong old entry in Odoo: <a href="${h(S.odoo)}/web#id=${h(o.id)}&model=product.template&view_type=form" target="_blank" rel="noopener">${h(o.name)}</a></p>`).join('');
  const pic=x=>x.photo?`<button data-a="pic" data-p="${h(x.photo)}" style="justify-self:start">See the photo</button>`:'';
