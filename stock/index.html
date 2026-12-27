@@ -380,6 +380,7 @@ details>summary.zlink::after{content:"▾"}details[open]>summary.zlink::after{co
 <div id="toast" role="status" hidden></div>
 
 <script src="config.js?v=36"></script>
+<script src="../guide.js"></script>
 <script>
 {
 const $=i=>document.getElementById(i);
@@ -1217,7 +1218,7 @@ $('wave').addEventListener('click',async e=>{
     if(unchk.length&&!await ask('Not everything is checked','Still to check: '+unchk.map(x=>x[0]+' ('+x[1]+')').join(', ')+'.\n\nAsk Sachin to fix them or tap "It is correct" first.','Close anyway'))return;
     if(await ask('Close count wave '+w.id+'?',(left.length?'Not counted: '+left.join(', ')+'.\n\n':'All zones are counted.\n\n')+'The report is saved in the Google Sheet and emailed to you. The next count starts from zero.','Close count wave'))act(a,'','Count wave closed – report is in the sheet')}
 });
-function onLogin(u,list,fresh,wvs){user=u;waves=wvs||{};document.querySelector('.shop .lbl').textContent=u.role==='Manager'?'Managing':'Shop';$('pinBox').hidden=true;$('hello').textContent=u.name;$('av').textContent=u.name.trim().charAt(0).toUpperCase();$('ubar').hidden=false;keep(list);db=adapter;if(!fresh)backAt();drawLocs();renderDone();refresh();if(!fresh)pull()}
+function onLogin(u,list,fresh,wvs){user=u;waves=wvs||{};document.querySelector('.shop .lbl').textContent=u.role==='Manager'?'Managing':'Shop';$('pinBox').hidden=true;$('hello').textContent=u.name;$('av').textContent=u.name.trim().charAt(0).toUpperCase();$('ubar').hidden=false;keep(list);db=adapter;if(!fresh)backAt();drawLocs();renderDone();refresh();if(!fresh)pull();window.Guide?.first('stock',{name:u.name,manager:u.role==='Manager',apps:[]})}
 async function login(v){
   $('pinErr').innerHTML='<span class="ldi"><span class="tyre"></span>Checking your PIN…</span>';
   try{const j=await call('login',{pin:v});tok=j.token;exp=j.exp;ls.set('mt_tok',tok);ls.set('mt_exp',String(exp));ls.set('mt_user',JSON.stringify(j.user));ls.set('mt_waves',JSON.stringify(j.waves||{}));setAdded(j.added);checks=j.checks||{};onLogin(j.user,j.rows,true,j.waves)}
@@ -1229,7 +1230,7 @@ $('keys').addEventListener('click',e=>{
   dots();$('pinErr').textContent='';if(buf.length===4){const v=buf;buf='';setTimeout(()=>{dots();login(v)},150)}
 });
 addEventListener('keydown',e=>{if($('pinBox').hidden)return;const k=/^\d$/.test(e.key)?e.key:e.key==='Backspace'?'b':null;if(k)$('keys').querySelector(`[data-k="${k}"]`).click()});
-function logout(msg){$('rep').hidden=true;$('chk').hidden=true;layers=[];editing=null;drawEditNote();if(tok&&!msg)call('logout').catch(()=>{});tok='';exp=0;['mt_tok','mt_exp','mt_user','mt_rows','mt_waves'].forEach(k=>ls.set(k,''));user=null;waves={};reports={};db=null;rows=new Map();$('hello').textContent='';$('ubar').hidden=true;$('shopBox').hidden=true;$('shopChange').hidden=true;setLoc('');back();renderDone();askPin(msg)}
+function logout(msg){window.Guide?.close();$('rep').hidden=true;$('chk').hidden=true;layers=[];editing=null;drawEditNote();if(tok&&!msg)call('logout').catch(()=>{});tok='';exp=0;['mt_tok','mt_exp','mt_user','mt_rows','mt_waves'].forEach(k=>ls.set(k,''));user=null;waves={};reports={};db=null;rows=new Map();$('hello').textContent='';$('ubar').hidden=true;$('shopBox').hidden=true;$('shopChange').hidden=true;setLoc('');back();renderDone();askPin(msg)}
 $('goHome').addEventListener('click',()=>{location.href=window.MT_HOME||'../'});
 $('logout').addEventListener('click',()=>logout());
 if(!API){offline('This app is not connected to the Google Sheet yet.');$('pinErr').textContent='App not connected yet.'}

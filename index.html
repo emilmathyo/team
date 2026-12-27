@@ -74,6 +74,7 @@ summary{cursor:pointer;display:flex;gap:10px;align-items:center;min-height:32px}
 <div class="keys" id="keys"><button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button><button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button><button data-k="c" class="sm">Clear</button><button data-k="0">0</button><button data-k="b" class="sm" aria-label="Delete">←</button></div></div></div>
 <div id="busy" role="status" hidden><div><i></i><span id="busyT"></span></div></div><div id="toast" role="status" hidden></div>
 <script src="config.js?v=d82a8fcf"></script>
+<script src="guide.js"></script>
 <!--DEMO-->
 <script>
 {
@@ -158,7 +159,7 @@ function pad(t,sub,n,ok,err){let b='',run=false;const p=$('pad');
   run=true;const v=b;E.innerHTML='<span class="pv"></span>Checking…';const m=await ok(v);if(!m||padK===null)return;run=false;b='';show();E.textContent=m;D.classList.add('bad')};
  p.onclick=e=>{const x=e.target.closest('button');if(x)padK?.(x.classList.contains('bk')?'x':x.dataset.k)}}
 addEventListener('keydown',e=>{if($('pad').hidden||!$('pin').hidden)return;const k=/^\d$/.test(e.key)?e.key:e.key==='Backspace'?'b':e.key==='Escape'?'x':'';if(k){e.preventDefault();padK?.(k)}});
-function leave(msg){closePad();if(tok&&!msg){post(API,{action:'logout',token:tok}).catch(()=>{});let s='';try{s=localStorage.getItem('mt_tok')}catch{}if(STOCK&&s)post(STOCK,{action:'logout',token:s}).catch(()=>{})}
+function leave(msg){closePad();window.Guide?.close();if(tok&&!msg){post(API,{action:'logout',token:tok}).catch(()=>{});let s='';try{s=localStorage.getItem('mt_tok')}catch{}if(STOCK&&s)post(STOCK,{action:'logout',token:s}).catch(()=>{})}
  tok='';S=null;AT=null;atT='me';atA=false;atD='';AU=null;ax={};ag=false;agE='';ab='';an={};ac=0;as_='open';aa='';ak='';res=null;fb=null;U=null;pk={};ny();['tm_s','tm_v','mt_tok','mt_exp','mt_user','mt_rows','mt_waves'].forEach(k=>ls.set(k,null));$('m').innerHTML='';$('pinErr').textContent=msg||'';$('pin').hidden=false}
 $('out').onclick=()=>leave();$('home').onclick=()=>go('home');
 
@@ -170,7 +171,10 @@ function back_(){const v=ls.get('tm_v');if(!v||v.who!==S.me.name)return go('home
  const T=[...(S.boss?['dash']:[]),'add','tell',...(S.fix?.tab?['audit']:[])];ac=v.ac||0;if(v.fb)fb={text:v.fb};if(['D','P','A'].includes(v.dt))dt=v.dt;
  if(v.view==='odoo'&&S.me.apps.includes('Odoo')){go('odoo',T.includes(v.tab)?v.tab:T[0]);if(tab==='add'&&(v.ak==='T'||v.ak==='V')){ak=v.ak;N.text=v.text||'';V={make:v.car?.make,model:v.car?.model};draw()}}else if(v.view==='users'&&S.me.level==='Super admin')go('users');else go(v.view==='me'||v.view==='att'&&S.att?v.view:'home')}
 addEventListener('pagehide',keepView);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')keepView()});
-function draw(){keepView();closePad();$('home').hidden=view==='home';$('ttl').textContent=view==='home'?'':view==='odoo'?'Odoo':view==='me'?'Settings':view==='att'?'Attendance':'Users';({home,odoo,users,me,att})[view]()}
+function draw(){keepView();closePad();$('home').hidden=view==='home';$('ttl').textContent=view==='home'?'':view==='odoo'?'Odoo':view==='me'?'Settings':view==='att'?'Attendance':'Users';({home,odoo,users,me,att})[view]();guide_()}
+/* the short guides, see guide.js. Each one opens by itself the first time */
+const gc_=()=>({name:S.me.name,apps:[...(S.att?['Attendance']:[]),...S.me.apps,'Settings'],team:S.me.level==='Super admin',boss:S.boss,fix:S.fix?.tab?(S.me.level==='Team'?'To fix':'Auditor'):'',manager:S.me.level==='Super admin'});
+function guide_(){if(window.Guide&&['home','att','odoo'].includes(view))Guide.first(view,gc_())}
 const open_=()=>S.items.filter(x=>!x.st||S.boss&&x.st==='pick'),pick_=()=>S.items.filter(x=>x.st==='pick'&&x.by===S.me.name),notes_=()=>S.notes.filter(x=>x.st==='New');
 const IC={clock:'<circle cx="21" cy="21" r="16" fill="#0b7a57"/><circle cx="21" cy="21" r="11.500" fill="#fff"/><path d="M21 14v7l5 3" stroke="#0b7a57" stroke-width="3"/>',
 stock:'<path d="M5 15 21 6l16 9v21H5z" fill="#f4b740"/><path d="M12 21h18v15H12z" fill="#fff"/><path d="M12 26h18M12 31h18M21 26v10" stroke="#8a5a00" stroke-width="2"/>',
@@ -385,7 +389,7 @@ function attTeam(){const T=AT.team,P=[...T.people].sort((a,b)=>(a.in||'99').loca
 /* ---- users: super admin and a second code ---- */
 let U=null,ue=null;const LVN=l=>l==='Manager'?'Administrator':l;
 /* everybody: own settings, with a new PIN */
-function me(done){const u=S.me;$('m').innerHTML=`<div class="stack" style="max-width:460px">${done===true?'<div class="res ok" role="status"><h2>Your PIN is changed</h2><p>Use the new PIN from now on, also for Stock count.</p></div>':''}<h1>${h(u.name)}</h1><dl class="dl"><dt>Level</dt><dd>${h(LVN(u.level))}</dd><dt>Shops</dt><dd>${h(u.shops.join(', '))}</dd><dt>Apps</dt><dd>${h(u.apps.join(', '))}</dd></dl><button class="pri" id="cp" style="justify-self:start">Change my PIN</button><p class="mute">Do not share your PIN. Everything you do is saved under your name.</p></div>`;$('cp').onclick=()=>newPin()}
+function me(done){const u=S.me;$('m').innerHTML=`<div class="stack" style="max-width:460px">${done===true?'<div class="res ok" role="status"><h2>Your PIN is changed</h2><p>Use the new PIN from now on, also for Stock count.</p></div>':''}<h1>${h(u.name)}</h1><dl class="dl"><dt>Level</dt><dd>${h(LVN(u.level))}</dd><dt>Shops</dt><dd>${h(u.shops.join(', '))}</dd><dt>Apps</dt><dd>${h(u.apps.join(', '))}</dd></dl><button class="pri" id="cp" style="justify-self:start">Change my PIN</button><p class="mute">Do not share your PIN. Everything you do is saved under your name.</p>${window.Guide?`<div><h2>Guides</h2><p class="mute" style="margin:2px 0 10px">See how it works, one more time.</p><div class="row" id="gl">${[['home','Welcome'],...(S.att?[['att','Attendance']]:[]),...(u.apps.includes('Stock count')?[['stock','Stock count']]:[]),...(u.apps.includes('Odoo')?[['odoo','Odoo']]:[])].map(([k,t])=>`<button data-g="${k}">${t}</button>`).join('')}</div></div>`:''}</div>`;$('cp').onclick=()=>newPin();if($('gl'))$('gl').onclick=e=>{const k=e.target.closest('button')?.dataset.g;if(k)Guide.show(k,gc_())}}
 function newPin(err){let old='',one='';const a=e=>pad('Your PIN now','First enter the PIN you use today.',4,async v=>{old=v;b()},e),
  b=e=>pad('New PIN','Choose 4 digits. Not 1234, 1111 or a year.',4,async v=>{one=v;c()},e),
  c=()=>pad('New PIN again','Enter the same new PIN one more time.',4,async v=>{if(v!==one)return b('The two PINs are not the same. Choose again.');
