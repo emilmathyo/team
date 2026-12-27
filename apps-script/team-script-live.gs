@@ -476,6 +476,7 @@ function handle_(q) {
   if (!me) return { ok: false, error: 'bad session' };
   if (q.action === 'logout') { P.deleteProperty('w_' + t); return { ok: true }; }
   if (q.action === 'state') return Object.assign({ ok: true }, state_(me));
+  if (q.action === 'pinChange') return pinChange_(q, me, s, t);
   if (String(q.action).indexOf('user') === 0) return userAction_(q, me, s, t);
   if (me.apps.indexOf('Odoo') < 0) return { ok: false, error: 'not allowed' };
   if (String(q.action).indexOf('audit') === 0) return audAction_(q, me);
@@ -606,7 +607,21 @@ function userAction_(q, me, s, t) {
   } finally { lock.releaseLock(); }
 }
 
-function pin_(used) { let p; do { p = String(parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 10), 16) % 10000).padStart(4, '0'); } while (used.indexOf(p) >= 0 || /^(\d)\1+$|^(0123|1234|2345|3456|4567|5678|6789|4321|19\d\d|20\d\d)$/.test(p)); return p; }
+const EASY_ = /^(\d)\1+$|^(0123|1234|2345|3456|4567|5678|6789|4321|19\d\d|20\d\d)$/;
+function pin_(used) { let p; do { p = String(parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 10), 16) % 10000).padStart(4, '0'); } while (used.indexOf(p) >= 0 || EASY_.test(p)); return p; }
+/* everybody can change their own PIN, with the old PIN. The answer never tells that a PIN belongs to somebody else. */
+function pinChange_(q, me, s, t) {
+  const P = PropertiesService.getScriptProperties(), cache = CacheService.getScriptCache(), k = 'pf_' + sq_(me.name), f = Number(cache.get(k) || 0), no = e => { cache.put(k, String(f + 1), 1800); return { ok: false, error: e }; };
+  if (f >= 8) return { ok: false, error: 'pin wait' };
+  if (String(q.old || '') !== me.pin) return no('old pin');
+  const pin = String(q.pin || ''); if (!/^\d{4}$/.test(pin)) return { ok: false, error: 'missing' }; if (pin === me.pin) return { ok: false, error: 'same pin' };
+  return locked_(() => {
+    const L = people_(), x = L.filter(y => y.name === me.name && y.pin === me.pin)[0]; if (!x) return { ok: false, error: 'gone' };
+    if (EASY_.test(pin) || L.some(y => y.pin === pin)) return no('pin no');
+    usersTab_().getRange(x.row, 2).setNumberFormat('@').setValue(pin); cache.remove('users'); cache.remove(k);
+    s.p = pin; P.setProperty('w_' + t, JSON.stringify(s)); log_(me.name, 'PIN changed', 'own PIN'); return { ok: true };
+  });
+}
 /* a new person in the Users tab with a level but without a PIN gets one */
 function missingPins() { const P = people_(), sh = usersTab_(); P.filter(x => x.set && x.on && !x.pin).forEach(x => { const p = pin_(P.map(y => y.pin)); x.pin = p; sh.getRange(x.row, 2).setNumberFormat('@').setValue(p); log_('Script', 'PIN made', x.name); }); CacheService.getScriptCache().remove('users'); }
 
