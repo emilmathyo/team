@@ -578,21 +578,22 @@ const ATT_AT = { 'Al Quoz': [25.1143638, 55.2347974], 'DIP': [24.9743509, 55.186
 const ATT_LATE = { 'Al Quoz': '08:15', 'DIP': '08:45' }, ATT_WHY = ['I forgot', 'My location does not work', 'I am at a customer']; // 15 minutes after opening. Sunday is closed
 const dxb_ = ms => new Date(ms + 144e5).toISOString(), dist_ = (a, b, c, d) => { const k = Math.PI / 180, x = Math.sin((c - a) * k / 2), y = Math.sin((d - b) * k / 2); return 12742000 * Math.asin(Math.sqrt(x * x + Math.cos(a * k) * Math.cos(c * k) * y * y)); };
 function attRows_() { return rows_('Attendance', 11).filter(r => r[0]).map(r => ({ id: r[0], ms: Date.parse(r[1]), who: r[4], kind: r[5], shop: r[6], st: r[8], why: r[9] })).filter(r => r.ms).map(r => Object.assign(r, { day: dxb_(r.ms).slice(0, 10), t: dxb_(r.ms).slice(11, 16) })).sort((a, b) => a.ms - b.ms); }
-function attDay_(R, day, now) { // one person, one day
+const own_ = u => u.shops.length === 1 ? u.shops[0] : ''; // a person of one shop stays with that shop, also when the day starts in the other one
+function attDay_(R, day, now, own) { // one person, one day
   const L = R.filter(r => r.day === day && (!r.st || r.st === 'ok')), o = { day: day, in: '', out: '', min: 0, shop: '', open: false, forgot: false, late: false }; let from = 0;
   L.forEach(r => { if (r.kind === 'In') { if (!from) from = r.ms; if (!o.in) { o.in = r.t; o.shop = r.shop; } o.out = ''; } else { if (from) o.min += Math.round((r.ms - from) / 6e4); from = 0; o.out = r.t; if (!o.shop) o.shop = r.shop; } });
   const today = day === dxb_(now).slice(0, 10); o.open = !!from && today; o.forgot = !!from && !today; if (o.open) o.min += Math.round((now - from) / 6e4);
-  o.late = !!o.in && new Date(day + 'T00:00:00Z').getUTCDay() !== 0 && o.in > ATT_LATE[o.shop]; return o;
+  o.late = !!o.in && new Date(day + 'T00:00:00Z').getUTCDay() !== 0 && o.in > ATT_LATE[own || o.shop]; return o;
 }
 /* Users tab, column J "Odoo employee": the exact name in Odoo Employees. Names stay in the sheet, never in GitHub. */
 function attFull_() { const s = usersTab_(), l = s.getLastRow(), o = {}; if (l > 1 && s.getMaxColumns() > 9) s.getRange(2, 1, l - 1, 10).getDisplayValues().forEach(r => { if (r[0].trim()) o[r[0].trim()] = r[9].trim(); }); return o; }
 function attState_(q, me) {
   const now = Date.now(), today = dxb_(now).slice(0, 10), R = attRows_(), mine = R.filter(r => r.who === me.name), days = mine.map(r => r.day).filter((d, i, a) => a.indexOf(d) === i && d >= dxb_(now - 12096e5).slice(0, 10)).sort().reverse(), req = r => ({ id: r.id, who: r.who, day: r.day, t: r.t, kind: r.kind, shop: r.shop, why: r.why });
-  const o = { ok: true, linked: !!PropertiesService.getScriptProperties().getProperty(devKey_(me.name)), today: attDay_(mine, today, now), day: today, days: days.map(d => attDay_(mine, d, now)).filter(d => d.in || d.out), wait: mine.filter(r => r.st === 'wait').map(req) };
+  const o = { ok: true, linked: !!PropertiesService.getScriptProperties().getProperty(devKey_(me.name)), today: attDay_(mine, today, now, own_(me)), day: today, days: days.map(d => attDay_(mine, d, now, own_(me))).filter(d => d.in || d.out), wait: mine.filter(r => r.st === 'wait').map(req) };
   if (me.level === 'Super admin') {
-    const day = /^\d{4}-\d\d-\d\d$/.test(q.day || '') && q.day < today ? q.day : today, full = attFull_(), P = people_().filter(x => x.on && x.level && x.pin).map(x => ({ name: x.name, shop: x.shops[0] || '' }));
+    const day = /^\d{4}-\d\d-\d\d$/.test(q.day || '') && q.day < today ? q.day : today, full = attFull_(), P = people_().filter(x => x.on && x.level && x.pin).map(x => ({ name: x.name, shop: x.shops[0] || '', own: own_(x) }));
     R.forEach(r => { if (r.day === day && !P.some(p => p.name === r.who)) P.push({ name: r.who, shop: r.shop }); });
-    o.team = { day: day, people: P.map(p => Object.assign(attDay_(R.filter(r => r.who === p.name), day, now), { name: p.name, full: full[p.name] || '', home: p.shop })), wait: R.filter(r => r.st === 'wait').map(req) };
+    o.team = { day: day, people: P.map(p => Object.assign(attDay_(R.filter(r => r.who === p.name), day, now, p.own), { name: p.name, own: p.own || '', full: full[p.name] || '', home: p.shop })), wait: R.filter(r => r.st === 'wait').map(req) };
   }
   return o;
 }
