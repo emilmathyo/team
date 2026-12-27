@@ -42,6 +42,8 @@ function onOpen() {
     .addItem('2. Test the connection', 'testConnection')
     .addItem('3. Set PINs for a super admin', 'adminPins')
     .addItem('4. Connect the check', 'connectCheck')
+    .addItem('5. Approve a phone or iPad', 'approveDevice')
+    .addItem('6. Security on or off', 'securitySwitch')
     .addItem('Refresh the tyre and car lists', 'syncLists')
     .addItem('Disconnect', 'disconnect').addToUi();
 }
@@ -93,10 +95,10 @@ function adminPins() {
   if (!u) return ui.alert(n + ' is not a super admin in the Users tab.');
   const p = ask('Login PIN', '4 digits, for the PIN screen. Leave empty to keep the PIN ' + u.name + ' has now.'); if (p === null) return;
   if (p && !/^\d{4}$/.test(p)) return ui.alert('The login PIN must be 4 digits.');
-  if (p && people_().some(x => x.pin === p && x.row !== u.row)) return ui.alert('Choose another PIN.');
+  if (p && people_().some(x => samePin_(x.pin, p) && x.row !== u.row)) return ui.alert('Choose another PIN.');
   const a = ask('Admin code', '6 digits, asked before opening Users. Do not use a birthday or 123456.'); if (a === null) return;
   if (!/^\d{6}$/.test(a) || /^(\d)\1+$/.test(a) || '0123456789 9876543210'.indexOf(a) >= 0) return ui.alert('Choose 6 digits that are not easy to guess.');
-  if (p) usersTab_().getRange(u.row, 2).setNumberFormat('@').setValue(p);
+  if (p) usersTab_().getRange(u.row, 2).setNumberFormat('@').setValue(keepPin_(p));
   PropertiesService.getScriptProperties().setProperty('a_' + sq_(u.name), hash_(u.name, a));
   CacheService.getScriptCache().remove('users'); log_(u.name, 'Admin PINs set', 'from the sheet');
   ui.alert('Done. ' + u.name + ' can log in.');
@@ -461,21 +463,26 @@ function doPost(e) {
   catch (err) { console.error(err); return out_({ ok: false, error: 'server', msg: /^(Odoo|Not connected|The Odoo|No tyre)/.test(err.message || '') ? cut_(err.message, 300) : '' }); }
 }
 const isBoss_ = u => u.apps.indexOf('Odoo') >= 0 && (u.level === 'Manager' || u.level === 'Super admin');
+let CUR = {}; // the phone of this request
 function handle_(q) {
+  CUR = {};
   const P = PropertiesService.getScriptProperties(), cache = CacheService.getScriptCache();
   if (q.action === 'login') {
-    const fails = Number(cache.get('fails') || 0);
+    const A = P.getProperties(), hd = devHash_(q.dev), T = hd && A['d_' + hd] ? JSON.parse(A['d_' + hd]) : null, fk = T ? 'fd_' + hd : 'fails', fails = Number(cache.get(fk) || 0); // an approved phone has its own count, so a stranger cannot lock the team out
     if (fails >= MAX_FAILS) return { ok: false, error: 'locked' };
-    const pin = String(q.pin || ''), u = /^\d{4,6}$/.test(pin) ? users_().filter(x => x.pin === pin)[0] : null;
-    if (!u) { cache.put('fails', String(fails + 1), 1800); return { ok: false, error: 'bad pin' }; }
+    const pin = String(q.pin || ''), u = /^\d{4,6}$/.test(pin) ? users_().filter(x => samePin_(x.pin, pin))[0] : null;
+    if (!u) { cache.put(fk, String(fails + 1), 1800); if (fails + 1 === MAX_FAILS) log_(T ? T.n || 'Shop iPad' : 'Unknown phone', 'Login locked', MAX_FAILS + ' wrong PINs'); return { ok: false, error: 'bad pin' }; }
+    const stop = devGate_(u, T, hd, q, A); if (stop) return stop; CUR.dev = T; CUR.on = A.SEC === '1';
     const token = Utilities.getUuid() + Utilities.getUuid(), exp = (Math.floor((Date.now() + 144e5) / 864e5) + 1) * 864e5 - 144e5; // midnight in Dubai
-    P.setProperty('w_' + token, JSON.stringify({ n: u.name, p: u.pin, exp: exp }));
+    P.setProperty('w_' + token, JSON.stringify({ n: u.name, p: u.pin, exp: exp, d: hd }));
     return Object.assign({ ok: true, token: token, exp: exp }, state_(u));
   }
   const t = String(q.token || ''), raw = /^[0-9a-f-]{40,100}$/.test(t) ? P.getProperty('w_' + t) : null, s = raw && JSON.parse(raw);
   const me = s && s.exp > Date.now() && users_().filter(x => x.name === s.n && x.pin === s.p)[0];
   if (!me) return { ok: false, error: 'bad session' };
+  if (P.getProperty('SEC') === '1') { const T = s.d && P.getProperty('d_' + s.d); CUR.on = true; CUR.dev = T ? JSON.parse(T) : null; if (!devOk_(me, CUR.dev) || devHash_(q.dev) !== s.d) { P.deleteProperty('w_' + t); return { ok: false, error: 'bad session' }; } } // a removed phone is out at once, and a copied session does not work on another phone
   if (q.action === 'logout') { P.deleteProperty('w_' + t); return { ok: true }; }
+  if (q.action === 'stockPass') return stockPass_(me, s);
   if (q.action === 'state') return Object.assign({ ok: true }, state_(me));
   if (q.action === 'pinChange') return pinChange_(q, me, s, t);
   if (String(q.action).indexOf('att') === 0) return attAction_(q, me);
@@ -542,7 +549,7 @@ function bossAction_(q, me) {
 }
 /* What the page shows: a manager sees everyone, the team sees its own */
 function state_(u) {
-  const o = { me: pub_(u), att: true, boss: isBoss_(u), items: [], notes: [] }; if (u.apps.indexOf('Odoo') < 0) return o;
+  const o = { me: pub_(u), sec: !!CUR.on, shared: !!(CUR.dev && CUR.dev.k === 'shop'), devWait: u.level === 'Super admin' ? devWait_().length : 0, att: true, boss: isBoss_(u), items: [], notes: [] }; if (u.apps.indexOf('Odoo') < 0) return o;
   const url = PropertiesService.getScriptProperties().getProperty('URL') || '', S = tab_('Setup').getRange(1, 1, 5, 2).getValues();
   const W = tab_('Checks'), wl = W.getLastRow(), C = wl < 2 ? [] : W.getRange(2, 6, wl - 1, 1).getValues().map(r => r[0]);
   o.wait = C.filter(x => x === 'wait').length; o.answered = C.filter(x => x === 'answered').length; o.checker = u.name === CHECKER;
@@ -568,9 +575,73 @@ function people_() {
 }
 function users_() { // who can log in
   const c = CacheService.getScriptCache(), hit = c.get('users'); if (hit) return JSON.parse(hit);
-  const u = people_().filter(x => x.on && x.level && /^\d{4,6}$/.test(x.pin)); c.put('users', JSON.stringify(u), 60); return u;
+  const u = people_().filter(x => x.on && x.level && hasPin_(x.pin)); c.put('users', JSON.stringify(u), 60); return u;
 }
 const pub_ = u => ({ name: u.name, level: u.level, shops: u.shops, apps: u.apps });
+
+/* ==== SECURITY ==== a PIN works only on a phone or iPad that a super admin approved.
+   Properties: SEC = on or off, PEPPER = the secret of the PIN hashes, d_<hash> = approved, q_<hash> = waiting.
+   Off: everything works as before, and phones that log in are only listed. On: only approved phones, and PINs are kept as hashes.
+   Own phone: one person. Shop iPad: the whole team, but never a super admin. The switch is only in the sheet, behind the Google login. */
+const hex_ = b => b.map(x => ((x + 256) % 256).toString(16).padStart(2, '0')).join('');
+const sha_ = v => hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(v), Utilities.Charset.UTF_8));
+const devHash_ = d => /^[0-9a-f]{32}$/.test(String(d || '')) ? sha_('dev:' + d).slice(0, 32) : '';
+function pinHash_(pin) { if (!MEMO.pepper) { const P = PropertiesService.getScriptProperties(); let v = P.getProperty('PEPPER'); if (!v) { v = Utilities.getUuid() + Utilities.getUuid(); P.setProperty('PEPPER', v); } MEMO.pepper = v; } return 'h:' + hex_(Utilities.computeHmacSha256Signature('pin:' + pin, MEMO.pepper)).slice(0, 40); }
+const hasPin_ = v => /^\d{4,6}$|^h:[0-9a-f]{40}$/.test(v), samePin_ = (kept, pin) => /^\d{4,6}$/.test(pin) && (kept === pin || (String(kept).indexOf('h:') === 0 && kept === pinHash_(pin)));
+const keepPin_ = pin => PropertiesService.getScriptProperties().getProperty('SEC') === '1' ? pinHash_(pin) : pin;
+const devOk_ = (u, T) => !!T && (T.k === 'shop' ? u.level !== 'Super admin' : T.n === u.name);
+function devGate_(u, T, hd, q, A) { // null = go on
+  const on = A.SEC === '1'; if (devOk_(u, T)) return null; if (!on && !hd) return null;
+  if (on && !hd) return { ok: false, error: 'refresh page', msg: 'Refresh the page and try again.' };
+  if (T) return on ? { ok: false, error: 'other phone', msg: T.k === 'shop' ? 'You cannot use this login on the shop iPad. Use your own phone or computer.' : 'This phone belongs to another person. Use your own phone or the shop iPad.' } : null;
+  const P = PropertiesService.getScriptProperties(), W = Object.keys(A).filter(k => k.indexOf('q_') === 0).map(k => Object.assign({ key: k }, JSON.parse(A[k]))), old = W.filter(w => w.key === 'q_' + hd)[0];
+  let c = old && old.n === u.name ? old.c : ''; if (!c) do { c = String(parseInt(Utilities.getUuid().slice(0, 8), 16) % 9000 + 1000); } while (W.some(w => w.c === c));
+  W.filter(w => w.n === u.name && w.key !== 'q_' + hd).sort((a, b) => a.at < b.at ? 1 : -1).slice(4).forEach(w => P.deleteProperty(w.key)); // five for each person at most
+  P.setProperty('q_' + hd, JSON.stringify({ n: u.name, l: devLabel_(q.ua), c: c, at: now_() })); if (!old) log_(u.name, on ? 'New phone waits' : 'New phone seen', devLabel_(q.ua));
+  return on ? { ok: false, error: 'new phone', code: c } : null;
+}
+function devLabel_(ua) { ua = String(ua || '').slice(0, 400); const d = /iPad/.test(ua) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? /Mobile/.test(ua) ? 'Android phone' : 'Android tablet' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows computer' : 'Computer', b = /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /CriOS|Chrome\//.test(ua) && !/Edg/.test(ua) ? 'Chrome' : /Edg/.test(ua) ? 'Edge' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Safari/.test(ua) ? 'Safari' : 'app'; return d + ', ' + (/ icon$/.test(ua) ? 'icon' : b); }
+function devRows_(p) { const A = PropertiesService.getScriptProperties().getProperties(); return Object.keys(A).filter(k => k.indexOf(p) === 0 && /^[0-9a-f]{32}$/.test(k.slice(2))).map(k => { const x = JSON.parse(A[k]); return { id: k.slice(2), name: x.n || '', kind: x.k || '', label: x.l || '', code: x.c || '', at: x.at, by: x.by || '' }; }).sort((a, b) => a.at < b.at ? 1 : -1); }
+const devWait_ = () => devRows_('q_'), devList_ = () => ({ wait: devWait_(), ok: devRows_('d_'), on: PropertiesService.getScriptProperties().getProperty('SEC') === '1' });
+function devApprove_(id, kind, by) { const P = PropertiesService.getScriptProperties(), w = P.getProperty('q_' + id); if (!w) return ''; const x = JSON.parse(w), shop = kind === 'shop'; P.setProperty('d_' + id, JSON.stringify({ k: shop ? 'shop' : 'own', n: shop ? '' : x.n, l: x.l, at: now_(), by: by })); P.deleteProperty('q_' + id); log_(by, 'Phone approved', (shop ? 'Shop iPad' : x.n) + ' | ' + x.l); return shop ? 'the shop' : x.n; }
+function devEnd_(id) { const P = PropertiesService.getScriptProperties(), A = P.getProperties(); P.deleteProperty('d_' + id); Object.keys(A).forEach(k => { if (k.indexOf('w_') === 0 && JSON.parse(A[k]).d === id || k.indexOf('dev_') === 0 && devHash_(A[k]) === id) P.deleteProperty(k); }); endPass_(p => p[3] === id); }
+function userDevice_(q, me, s) { // inside Users, so after the admin code
+  const id = String(q.id || ''), P = PropertiesService.getScriptProperties(), no = e => ({ ok: false, error: e }); if (!/^[0-9a-f]{32}$/.test(id)) return no('missing');
+  return locked_(() => {
+    if (q.do === 'own' || q.do === 'shop') { if (!devApprove_(id, q.do, me.name)) return no('done'); }
+    else if (q.do === 'no') { P.deleteProperty('q_' + id); log_(me.name, 'Phone refused', id.slice(0, 6)); }
+    else if (q.do === 'remove') { if (id === s.d) return no('this phone'); const d = P.getProperty('d_' + id); if (!d) return no('done'); devEnd_(id); log_(me.name, 'Phone removed', (JSON.parse(d).n || 'Shop iPad') + ' | ' + JSON.parse(d).l); }
+    else return no('missing');
+    return { ok: true, devices: devList_() };
+  });
+}
+/* Stock count has its own script. It gets a pass from here, so a PIN alone does not open it. Only the hash of the pass is in the sheet. */
+function passTab_() { const f = SpreadsheetApp.openById(STOCK_SHEET); let t = f.getSheetByName('Passes'); if (!t) { t = f.insertSheet('Passes'); t.getRange(1, 1, 1, 4).setValues([['Pass (hash)', 'Name', 'Until', 'Phone (hash)']]); t.hideSheet(); } return t; }
+function endPass_(gone) { const f = SpreadsheetApp.openById(STOCK_SHEET).getSheetByName('Passes'); if (!f || f.getLastRow() < 2) return; const V = f.getRange(2, 1, f.getLastRow() - 1, 4).getValues().map(r => r.map(String)); for (let i = V.length - 1; i >= 0; i--) if (gone(V[i])) f.deleteRow(i + 2); }
+function stockPass_(me, s) {
+  if (me.apps.indexOf('Stock count') < 0) return { ok: false, error: 'not allowed' };
+  return locked_(() => { const now = Date.now(), pass = Utilities.getUuid() + Utilities.getUuid(); endPass_(p => Number(p[2]) < now); passTab_().appendRow([sha_('pass:' + pass), cell_(me.name), String(s.exp), s.d || '']); return { ok: true, pass: pass, exp: s.exp }; });
+}
+/* ---- in the sheet menu ---- */
+function approveDevice() {
+  const ui = SpreadsheetApp.getUi(), W = devWait_(); if (!W.length) return ui.alert('No phone is waiting. Log in on the phone first, then come back.');
+  const a = ui.prompt('Approve a phone or iPad', W.map(w => w.code + '   ' + w.name + ', ' + w.label).join('\n') + '\n\nType the 4 numbers that the phone shows. For a shop iPad, type SHOP and then the numbers.', ui.ButtonSet.OK_CANCEL); if (a.getSelectedButton() !== ui.Button.OK) return;
+  const t = a.getResponseText().trim(), w = W.filter(x => x.code === t.replace(/\D/g, ''))[0]; if (!w) return ui.alert('These numbers are not in the list.');
+  ui.alert('Done. It now works for ' + devApprove_(w.id, /shop/i.test(t) ? 'shop' : 'own', 'From the sheet') + '.');
+}
+function securitySwitch() {
+  const ui = SpreadsheetApp.getUi(), P = PropertiesService.getScriptProperties(), on = P.getProperty('SEC') === '1';
+  if (on) { if (ui.alert('Turn security OFF?', 'Then a PIN works on any phone again. The PINs stay hidden.', ui.ButtonSet.YES_NO) === ui.Button.YES) { P.deleteProperty('SEC'); log_('From the sheet', 'Security off', ''); ui.alert('Security is off.'); } return; }
+  const S = people_().filter(x => x.level === 'Super admin').map(x => x.name), D = devRows_('d_'); if (!D.some(d => d.kind === 'own' && S.indexOf(d.name) >= 0)) return ui.alert('First approve your own phone or computer: menu Odoo, 5. If not, nobody could approve the others.');
+  if (ui.alert('Turn security ON?', D.length + ' phones and iPads are approved, ' + devWait_().length + ' are waiting.\n\nEverybody must log in again. A phone that is not approved cannot log in. The PINs are hidden in the sheet and nobody can read them any more.', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  ui.alert(securityOn_());
+}
+function securityOn_() {
+  return locked_(() => {
+    const P = PropertiesService.getScriptProperties(), sh = usersTab_(); people_().forEach(x => { if (/^\d{4,6}$/.test(x.pin)) sh.getRange(x.row, 2).setNumberFormat('@').setValue(pinHash_(x.pin)); });
+    P.setProperty('SEC', '1'); const A = P.getProperties(); Object.keys(A).forEach(k => { if (k.indexOf('w_') === 0) P.deleteProperty(k); }); endPass_(() => true); CacheService.getScriptCache().remove('users'); log_('From the sheet', 'Security on', devRows_('d_').length + ' phones'); return 'Security is on. Only approved phones and iPads can log in.';
+  });
+}
 
 /* ==== ATTENDANCE ==== everyone with a login. The phone sends its position only when the person presses the button.
    Only the distance to the shop is kept, never the position. Super admins see the team and decide what was asked for by hand. */
@@ -641,9 +712,10 @@ function userAction_(q, me, s, t) {
     cache.remove(k);
   } else if (!(s.a > Date.now())) return no('locked users');
   s.a = Date.now() + 6e5; P.setProperty('w_' + t, JSON.stringify(s));
-  const all = () => { const full = attFull_(), A = P.getProperties(); return people_().filter(x => x.level).map(x => Object.assign(pub_(x), { full: full[x.name] || '', phone: !!A[devKey_(x.name)], on: x.on, pin: /^\d{4,6}$/.test(x.pin) })); };
-  if (q.action === 'userUnlock' || q.action === 'userList') return { ok: true, users: all() };
-  if (q.action === 'userPhone') { const x = people_().filter(y => y.name === String(q.name) && y.level)[0]; if (!x) return no('gone'); P.deleteProperty(devKey_(x.name)); log_(me.name, 'Phone reset', x.name); return { ok: true, users: all() }; }
+  const all = () => { const full = attFull_(), A = P.getProperties(); return people_().filter(x => x.level).map(x => Object.assign(pub_(x), { full: full[x.name] || '', phone: !!A[devKey_(x.name)], on: x.on, pin: hasPin_(x.pin) })); };
+  if (q.action === 'userUnlock' || q.action === 'userList') return { ok: true, users: all(), devices: devList_() };
+  if (q.action === 'userDevice') return userDevice_(q, me, s);
+  if (q.action === 'userPhone') { const x = people_().filter(y => y.name === String(q.name) && y.level)[0]; if (!x) return no('gone'); P.deleteProperty(devKey_(x.name)); log_(me.name, 'Phone reset', x.name); return { ok: true, users: all(), devices: devList_() }; }
   if (q.action !== 'userSave') return no('unknown action');
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
@@ -656,41 +728,41 @@ function userAction_(q, me, s, t) {
     if (old && old.name === me.name && (level !== 'Super admin' || !on || name !== old.name)) return no('yourself');
     if (old && old.level === 'Super admin' && name !== old.name) return no('admin name');
     let pin = '';
-    if (!old || d.newPin || (on && !/^\d{4,6}$/.test(old.pin))) pin = /* an account that is switched on always gets a PIN */ pin_(P1.map(x => x.pin));
+    if (!old || d.newPin || (on && !hasPin_(old.pin))) pin = /* an account that is switched on always gets a PIN */ pin_(P1.map(x => x.pin));
     const stock = apps.indexOf('Stock count') >= 0, row = old ? old.row : sh.getLastRow() + 1;
     sh.getRange(row, 1).setValue(cell_(name));
-    if (pin) sh.getRange(row, 2).setNumberFormat('@').setValue(pin);
+    if (pin) sh.getRange(row, 2).setNumberFormat('@').setValue(keepPin_(pin));
     sh.getRange(row, 3, 1, 3).setValues([[stock ? (level === 'Manager' && old && split_(sh.getRange(row, 3).getDisplayValue(), SHOPS).join(', ')) || shops.join(', ') : '', on ? 'Yes' : 'No', level === 'Super admin' ? 'Manager' : 'Counter']]); // what the stock app reads
     sh.getRange(row, 7, 1, 3).setValues([[level, apps.join(', '), shops.join(', ')]]);
     if (old && sq_(old.name) !== sq_(name)) { const v = P.getProperty(devKey_(old.name)); P.deleteProperty(devKey_(old.name)); if (v) P.setProperty(devKey_(name), v); } // a new name keeps the phone
     SpreadsheetApp.flush(); cache.remove('users');
     log_(me.name, old ? 'User changed' : 'User added', name + ' | ' + level + ' | ' + (on ? 'on' : 'off') + ' | ' + shops.join(', ') + ' | ' + apps.join(', ') + (pin ? ' | new PIN' : ''));
-    return { ok: true, users: all(), pin: pin };
+    if (old && (!on || pin)) endPass_(p => p[1] === old.name); return { ok: true, users: all(), pin: pin, devices: devList_() };
   } finally { lock.releaseLock(); }
 }
 
 const EASY_ = /^(\d)\1+$|^(0123|1234|2345|3456|4567|5678|6789|4321|19\d\d|20\d\d)$/;
-function pin_(used) { let p; do { p = String(parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 10), 16) % 10000).padStart(4, '0'); } while (used.indexOf(p) >= 0 || EASY_.test(p)); return p; }
+function pin_(used) { let p; do { p = String(parseInt(Utilities.getUuid().replace(/-/g, '').slice(0, 10), 16) % 10000).padStart(4, '0'); } while (used.some(x => samePin_(x, p)) || EASY_.test(p)); return p; }
 /* everybody can change their own PIN, with the old PIN. The answer never tells that a PIN belongs to somebody else. */
 function pinChange_(q, me, s, t) {
   const P = PropertiesService.getScriptProperties(), cache = CacheService.getScriptCache(), k = 'pf_' + sq_(me.name), f = Number(cache.get(k) || 0), no = e => { cache.put(k, String(f + 1), 1800); return { ok: false, error: e }; };
   if (f >= 8) return { ok: false, error: 'pin wait' };
-  if (String(q.old || '') !== me.pin) return no('old pin');
-  const pin = String(q.pin || ''); if (!/^\d{4}$/.test(pin)) return { ok: false, error: 'missing' }; if (pin === me.pin) return { ok: false, error: 'same pin' };
+  if (!samePin_(me.pin, String(q.old || ''))) return no('old pin');
+  const pin = String(q.pin || ''); if (!/^\d{4}$/.test(pin)) return { ok: false, error: 'missing' }; if (samePin_(me.pin, pin)) return { ok: false, error: 'same pin' };
   return locked_(() => {
     const L = people_(), x = L.filter(y => y.name === me.name && y.pin === me.pin)[0]; if (!x) return { ok: false, error: 'gone' };
-    if (EASY_.test(pin) || L.some(y => y.pin === pin)) return no('pin no');
-    usersTab_().getRange(x.row, 2).setNumberFormat('@').setValue(pin); cache.remove('users'); cache.remove(k);
-    s.p = pin; P.setProperty('w_' + t, JSON.stringify(s)); log_(me.name, 'PIN changed', 'own PIN'); return { ok: true };
+    if (EASY_.test(pin) || L.some(y => samePin_(y.pin, pin))) return no('pin no');
+    const kept = keepPin_(pin); usersTab_().getRange(x.row, 2).setNumberFormat('@').setValue(kept); endPass_(p => p[1] === me.name && p[3] !== s.d); cache.remove('users'); cache.remove(k);
+    s.p = kept; P.setProperty('w_' + t, JSON.stringify(s)); log_(me.name, 'PIN changed', 'own PIN'); return { ok: true };
   });
 }
 /* a new person in the Users tab with a level but without a PIN gets one */
-function missingPins() { const P = people_(), sh = usersTab_(); P.filter(x => x.set && x.on && !x.pin).forEach(x => { const p = pin_(P.map(y => y.pin)); x.pin = p; sh.getRange(x.row, 2).setNumberFormat('@').setValue(p); log_('Script', 'PIN made', x.name); }); CacheService.getScriptCache().remove('users'); }
+function missingPins() { if (PropertiesService.getScriptProperties().getProperty('SEC') === '1') return; const P = people_(), sh = usersTab_(); P.filter(x => x.set && x.on && !x.pin).forEach(x => { const p = pin_(P.map(y => y.pin)); x.pin = p; sh.getRange(x.row, 2).setNumberFormat('@').setValue(p); log_('Script', 'PIN made', x.name); }); CacheService.getScriptCache().remove('users'); }
 
 /* every night: old sessions, photos nobody sent after 2 days, and photos of finished items after 60 days */
 function cleanUp() {
   const P = PropertiesService.getScriptProperties(), a = P.getProperties(), now = Date.now();
-  Object.keys(a).forEach(k => { if (k.indexOf('w_') === 0 && JSON.parse(a[k]).exp < now) P.deleteProperty(k); });
+  Object.keys(a).forEach(k => { if (k.indexOf('w_') === 0 && JSON.parse(a[k]).exp < now) P.deleteProperty(k); if (k.indexOf('q_') === 0 && now - Date.parse(JSON.parse(a[k]).at) > 12096e5) P.deleteProperty(k); });
   const use = {}; rows_('Requests', 10).forEach(r => { if (r[6]) use[r[6]] = r[7] && !OPEN[r[7]] ? Date.parse(r[9]) || 0 : now; });
   rows_('Feedback', 9).forEach(r => { if (r[4]) use[r[4]] = r[5] === 'Fixed' || r[5] === 'Closed' ? Date.parse(r[8]) || 0 : now; });
   const ck = rows_('Checks', 6); for (let i = ck.length - 1; i >= 0; i--) if (ck[i][5] === 'done' && now - Date.parse(ck[i][1]) > 6048e5) tab_('Checks').deleteRow(i + 2);

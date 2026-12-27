@@ -52,8 +52,8 @@ function how() { // [browser, [icon, words] ...]
   if (/SamsungBrowser/.test(UA)) return ['Samsung Internet', [sy('☰'), 'Menu, at the bottom'], [sy('+'), 'Add page to'], [PLUS, 'Home screen']];
   return [/Firefox/.test(UA) ? 'Firefox' : /EdgA|OPR/.test(UA) ? 'your browser' : 'Chrome', [sy('⋮'), 'Menu, next to the address'], [PLUS, 'Add to Home screen'], [sy('✓'), 'Install or Add']];
 }
-const addIcon = () => { let was = false; try { was = !!localStorage.getItem('tm_dev'); } catch (e) {} const [w, ...L] = how();
-  const after = !w ? 'Then you can add it to your phone from there.' : IOS ? was ? 'You already used check in here. After this, ask for a <b>phone reset</b>.' : 'Do it <b>before</b> your first check in. Then always open the page from the new icon.' : 'Then open the page from the new icon, like an app.';
+const addIcon = () => { let was = false; try { was = !!localStorage.getItem('tm_linked'); } catch (e) {} const [w, ...L] = how();
+  const after = !w ? 'Then you can add it to your phone from there.' : IOS ? was ? 'You already used check in here. After this, ask for a <b>phone reset</b>.' : 'Do it <b>before</b> your first check in. Then always open the page from the new icon.' + (window.SEC_ ? ' The icon must be approved one more time.' : '') : 'Then open the page from the new icon, like an app.';
   return ask ? [scene('<button class="b" data-g="i" style="border:0;width:100%;color:#000">Add to Home screen</button>'), 'Put this page on your phone', 'Press the white button, then <b>Install</b>. ' + after]
     : [scene(...L.map(([i, t], k) => `<div class="c in st"><i>${k + 1}</i>${i}<span>${t}</span></div>`)), w ? 'Put this page on your phone' : 'Open it in your browser', (w ? `In ${w}, press these ${L.length === 2 ? 'two' : 'three'} buttons. ` : 'You opened this page inside another app. ') + after]; };
 
