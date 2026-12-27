@@ -631,12 +631,12 @@ function userAction_(q, me, s, t) {
     cache.remove(k);
   } else if (!(s.a > Date.now())) return no('locked users');
   s.a = Date.now() + 6e5; P.setProperty('w_' + t, JSON.stringify(s));
-  const all = () => people_().filter(x => x.level).map(x => Object.assign(pub_(x), { on: x.on, pin: /^\d{4,6}$/.test(x.pin) }));
+  const all = () => { const full = attFull_(); return people_().filter(x => x.level).map(x => Object.assign(pub_(x), { full: full[x.name] || '', on: x.on, pin: /^\d{4,6}$/.test(x.pin) })); };
   if (q.action === 'userUnlock' || q.action === 'userList') return { ok: true, users: all() };
   if (q.action !== 'userSave') return no('unknown action');
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
-    const d = q.user || {}, P1 = people_(), old = d.old ? P1.filter(x => x.name === d.old && x.level)[0] : null, name = cut_(d.name, 30), level = String(d.level), sh = usersTab_();
+    const d = q.user || {}, P1 = people_(), old = d.old ? P1.filter(x => x.name === d.old && x.level)[0] : null, name = cut_(d.name, 60), level = String(d.level), sh = usersTab_();
     if (d.old && !old) return no('gone');
     if (!/^[^\W\d_][\w .'-]*$/.test(name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')) || LEVELS.indexOf(level) < 0) return no('missing');
     if (P1.some(x => x !== old && sq_(x.name) === sq_(name))) return no('same name');
@@ -645,7 +645,7 @@ function userAction_(q, me, s, t) {
     if (old && old.name === me.name && (level !== 'Super admin' || !on || name !== old.name)) return no('yourself');
     if (old && old.level === 'Super admin' && name !== old.name) return no('admin name');
     let pin = '';
-    if (!old || d.newPin) pin = pin_(P1.map(x => x.pin));
+    if (!old || d.newPin || (on && !/^\d{4,6}$/.test(old.pin))) pin = /* an account that is switched on always gets a PIN */ pin_(P1.map(x => x.pin));
     const stock = apps.indexOf('Stock count') >= 0, row = old ? old.row : sh.getLastRow() + 1;
     sh.getRange(row, 1).setValue(cell_(name));
     if (pin) sh.getRange(row, 2).setNumberFormat('@').setValue(pin);
