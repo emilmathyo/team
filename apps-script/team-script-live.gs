@@ -59,6 +59,7 @@ function connect() {
   P.setProperty('KEY', k.getResponseText().trim());
   removeTriggers_();
   ScriptApp.newTrigger('syncLists').timeBased().everyHours(1).create();
+  audTriggers_();
   ScriptApp.newTrigger('cleanUp').timeBased().everyDays(1).atHour(4).create();
   const s = testConnection(); let n = '';
   if (s[0] === 'Ready') try { n = '\n\nCopied from Odoo: ' + syncLists() + '.'; } catch (e) { n = '\n\nThe lists were not copied: ' + e.message; }
@@ -477,6 +478,7 @@ function handle_(q) {
   if (q.action === 'state') return Object.assign({ ok: true }, state_(me));
   if (String(q.action).indexOf('user') === 0) return userAction_(q, me, s, t);
   if (me.apps.indexOf('Odoo') < 0) return { ok: false, error: 'not allowed' };
+  if (String(q.action).indexOf('audit') === 0) return audAction_(q, me);
   if (q.action === 'lists') return { ok: true, T: rows_('Odoo tyres', 2).filter(r => !bad_(r[0], r[1])), V: rows_('Odoo vehicles', 2) };
   if (q.action === 'ask') return locked_(() => ask_(q, me));
   if (q.action === 'pick') return locked_(() => pick_(q, me));
@@ -612,4 +614,357 @@ function cleanUp() {
   rows_('Feedback', 9).forEach(r => { if (r[4]) use[r[4]] = r[5] === 'Fixed' || r[5] === 'Closed' ? Date.parse(r[8]) || 0 : now; });
   const ck = rows_('Checks', 6); for (let i = ck.length - 1; i >= 0; i--) if (ck[i][5] === 'done' && now - Date.parse(ck[i][1]) > 6048e5) tab_('Checks').deleteRow(i + 2);
   const ph = rows_('Photos', 2); for (let i = ph.length - 1; i >= 0; i--) { const u = use[ph[i][0]], old = u == null ? now - Date.parse(ph[i][1]) > 1728e5 : now - u > 5184e6; if (old) tab_('Photos').deleteRow(i + 2); }
+}
+
+/* ==== AUDITOR ==== reads Odoo (never writes to it) and lists possible mistakes, for each company on its own.
+   Fixed rules, no AI and no extra cost. Runs at about 9, 13 and 18 o'clock, and a deep check on Sunday at about 7 (Dubai).
+   audSpec_ says what to read, audRules_ finds the mistakes (plain data in, plain data out), audSave_ keeps the list in the tab "Audit". */
+const AUD_CO = { 1: 'mathyo tyres', 2: 'Maria Tyres' }, AUD_SHOP = { 1: 'Al Quoz', 2: 'DIP' };
+/* code: [area, level 3 = urgent 2 = check 1 = small, title, what to do, deep = only in the Sunday check] */
+const AUD_RULES = {
+  SO_BILL: ['Sales', 3, 'Delivered but not invoiced', 'Create the invoice from the sales order.'],
+  SO_OVER: ['Sales', 3, 'Invoiced more than ordered', 'Look for a second invoice for the same order. Credit the extra one.'],
+  SO_NODEL: ['Deliveries', 3, 'Invoiced, but the delivery is not done', 'Validate the delivery, or credit the invoice. Until then the stock in Odoo is too high.'],
+  SO_DELOVER: ['Deliveries', 2, 'Delivered more than ordered', 'Correct the order or the delivery.'],
+  SO_DUP: ['Sales', 2, 'Same order entered twice', 'Compare the two orders and cancel the wrong one.'],
+  SO_PRICE: ['Sales', 2, 'Invoice price is not the order price', 'Check which price is right.'],
+  SO_ZERO: ['Sales', 2, 'Item sold for 0', 'Add the price, or mark it as complimentary.'],
+  SO_LOSS: ['Sales', 2, 'Sold below the buying price', 'Check the price and the buying price.'],
+  SO_DISC: ['Sales', 1, 'Large discount', 'Check that the discount was agreed.'],
+  SO_CANCEL: ['Sales', 3, 'Cancelled order with goods delivered or invoiced', 'Take the goods back and credit the invoice, or set the order back.'],
+  SO_QUOTE: ['Sales', 1, 'Quotation open for more than 7 days', 'Follow up, or cancel it.'],
+  DEL_LATE: ['Deliveries', 2, 'Delivery or receipt not validated', 'If the goods moved, validate it. If not, change the date or cancel it.'],
+  DEL_WAIT: ['Deliveries', 2, 'Delivery waits for stock', 'Odoo has not enough stock. Check the receipt or the count.'],
+  DEL_NOSO: ['Deliveries', 2, 'Delivery without a sales order', 'Goods left without an order. Make the order or return the goods.'],
+  REC_NOPO: ['Deliveries', 2, 'Receipt without a purchase order', 'Link the purchase order, or check why the goods came in.'],
+  STK_NEG: ['Stock', 3, 'Stock below zero', 'A receipt is missing or the wrong item was delivered.'],
+  STK_RES: ['Stock', 2, 'More reserved than in stock', 'Check the open deliveries of this item.'],
+  STK_ADJ: ['Stock', 2, 'Stock changed by hand', 'Check who changed it and why.'],
+  STK_ROOT: ['Stock', 1, 'Stock without a zone', 'Move it to the right zone.'],
+  STK_COST: ['Stock', 2, 'Stock without a buying price', 'Without a cost, the stock value and the profit in Odoo are wrong.'],
+  STK_COUNT: ['Stock', 2, 'Odoo stock is not the counted stock', 'Count this item again, then correct Odoo.', 'deep'],
+  STK_OLD: ['Stock', 1, 'The last stock count is old', 'Plan a new count.', 'deep'],
+  INV_DUP: ['Invoices', 3, 'Possible double invoice', 'Compare the two invoices. Credit the wrong one.'],
+  INV_DRAFT: ['Invoices', 2, 'Invoice still a draft', 'Confirm it or delete it.'],
+  INV_BACK: ['Invoices', 3, 'Invoice was confirmed and is a draft again', 'It is missing in sales and VAT now. Confirm it again.'],
+  INV_NOSO: ['Invoices', 1, 'Invoice without a sales order', 'Check that the goods and the stock are right.'],
+  INV_VAT: ['Invoices', 3, 'VAT is missing or wrong', 'Check the VAT on each line.'],
+  INV_GAP: ['Invoices', 2, 'Invoice number missing', 'Find the missing number. It must be a cancelled or lost invoice.'],
+  INV_FUT: ['Invoices', 3, 'Date in the future', 'Correct the date. It is in the wrong month and VAT period now.'],
+  INV_CASH: ['Payments', 2, 'Cash invoices not paid in Odoo', 'Register the payment, or give the customer a credit term.'],
+  INV_LATE: ['Payments', 1, 'Customer is more than 30 days late', 'Send a statement and follow up.'],
+  INV_TRN: ['Invoices', 1, 'Large invoice without the customer TRN', 'Ask the customer for the TRN.', 'deep'],
+  CN_NOINV: ['Credit notes', 2, 'Credit note without an invoice', 'Link it to the invoice it corrects.'],
+  CN_OVER: ['Credit notes', 3, 'Credited more than the invoice', 'Look for a second credit note.'],
+  CN_NORET: ['Credit notes', 2, 'Credit note, but goods not returned', 'Take the goods back in Odoo, or check that only the price was credited.'],
+  RET_NOCN: ['Credit notes', 3, 'Goods returned, but no credit note', 'Make the credit note.'],
+  PO_BILL: ['Purchases', 2, 'Received but no supplier invoice', 'Ask for the invoice and enter it.'],
+  PO_OVER: ['Purchases', 3, 'Supplier invoiced more than received', 'Do not pay the difference before it is checked.'],
+  PO_PRICE: ['Purchases', 3, 'Supplier price is not the ordered price', 'Ask the supplier, or correct the order.'],
+  PO_OLD: ['Purchases', 1, 'Purchase order still open', 'Confirm it, receive it or cancel it.'],
+  PO_COST: ['Purchases', 2, 'Buying price changed a lot', 'Check for a typing mistake in the price.', 'deep'],
+  BILL_DUP: ['Purchases', 3, 'Possible double supplier invoice', 'Compare the two. Cancel the wrong one before it is paid.'],
+  BILL_REF: ['Purchases', 2, 'Supplier invoice without its number', 'Type the number of the supplier invoice. Without it Odoo cannot find doubles.'],
+  BILL_NOPO: ['Purchases', 2, 'Tyres bought without a purchase order', 'Check that the goods were received in Odoo.'],
+  BILL_COST: ['Purchases', 2, 'Goods booked as cost, not as stock', 'Change the account to Inventory, like the other supplier invoices.'],
+  BILL_TRN: ['Purchases', 2, 'VAT claimed, but the supplier has no TRN', 'Add the TRN from the supplier invoice. It is needed to claim the VAT.'],
+  PAY_DUP: ['Payments', 3, 'Same payment entered twice', 'Compare the two payments and cancel the wrong one.'],
+  PAY_FREE: ['Payments', 2, 'Payment not linked to an invoice', 'Match the payment with the invoice.'],
+  PAY_WAIT: ['Payments', 1, 'Payment not seen in the bank for 7 days', 'Check the bank or card statement.'],
+  PAY_CREDIT: ['Payments', 2, 'Customer has paid too much', 'Match it with an invoice, or give the money back.'],
+  PAY_DEBIT: ['Payments', 2, 'Supplier was paid too much', 'Check for a missing supplier invoice or a double payment.'],
+  BNK_OPEN: ['Payments', 2, 'Bank or card lines not matched', 'Match the lines in Accounting.'],
+  PDC_LATE: ['PDC', 3, 'Cheque date has passed, but it is still on hold', 'Deposit it, or update it in Odoo.'],
+  PDC_SOON: ['PDC', 1, 'Cheque to deposit in the next 3 days', 'Prepare the deposit.'],
+  PDC_FUND: ['PDC', 3, 'Not enough in the bank for our cheques', 'Move money before the first cheque date.'],
+  PDC_STUCK: ['PDC', 2, 'Deposited, but not cleared', 'Check the bank. Mark it as cleared or bounced.'],
+  PDC_DUP: ['PDC', 3, 'Same cheque number twice', 'Compare the two and cancel the wrong one.'],
+  PDC_ENTRY: ['PDC', 3, 'Cheque without the right account entry', 'The cheque and the accounts do not agree. Ask the accountant to correct it.'],
+  PDC_SUM: ['PDC', 3, 'Cheques and accounts do not agree', 'Compare the open cheques with the PDC account.'],
+  PDC_BOUNCE: ['PDC', 3, 'Bounced cheque', 'Contact the customer for a new payment.'],
+  PDC_INFO: ['PDC', 2, 'Cheque with missing details', 'Add the number, the date and the amount.'],
+  ACC_NEG: ['Accounts', 3, 'Cash or bank below zero', 'A receipt is missing or an amount is wrong.'],
+  ACC_DAY: ['Accounts', 2, 'Cash was below zero on a day', 'Cash cannot be below zero. Check the dates and entries of that day.'],
+  ACC_SIGN: ['Accounts', 2, 'Balance on the wrong side', 'Look for a wrong or reversed entry in this account.'],
+  ACC_SUSP: ['Accounts', 3, 'Money on a suspense account', 'Move each amount to its right account. This must be 0.'],
+  ACC_MAP: ['Accounts', 2, 'Wrong account on an invoice line', 'Change the account, so sales and service are right.'],
+  ACC_NOPART: ['Accounts', 2, 'Entry without the customer or supplier', 'Add the name, or the statement is wrong.'],
+  JRN_MAN: ['Accounts', 1, 'Journal entry made by hand', 'Check that it is right.'],
+  JRN_DRAFT: ['Accounts', 1, 'Journal entry still a draft', 'Confirm it or delete it.'],
+  ICO_MISS: ['Between companies', 3, 'Not the same in the other company', 'Both companies need the same invoice with the same amount.'],
+  EXP_OPEN: ['Accounts', 1, 'Expense not finished', 'Approve it and enter it in the accounts.'],
+  EXP_DUP: ['Accounts', 2, 'Same expense twice', 'Compare the two and refuse the wrong one.'],
+  CUS_DUP: ['Customers', 1, 'Same customer or supplier twice', 'Merge the two contacts.', 'deep']
+};
+/* what to read: name: [model, domain, fields]. "from" is the first day. */
+function audSpec_(from) {
+  const f = from + ' 00:00:00';
+  return {
+    so: ['sale.order', ['|', ['date_order', '>=', f], ['state', 'in', ['draft', 'sent']]], ['name', 'company_id', 'partner_id', 'state', 'invoice_status', 'delivery_status', 'date_order', 'amount_total', 'vehicle_id', 'vehicle_plate', 'client_order_ref', 'auto_generated', 'create_date', 'create_uid', 'validity_date']],
+    sol: ['sale.order.line', [['order_id.date_order', '>=', f], ['display_type', '=', false]], ['order_id', 'company_id', 'product_id', 'name', 'product_uom_qty', 'qty_delivered', 'qty_invoiced', 'price_unit', 'discount', 'price_subtotal', 'is_downpayment', 'is_complimentary', 'state']],
+    po: ['purchase.order', ['|', ['create_date', '>=', f], ['state', 'in', ['draft', 'sent', 'to approve']]], ['name', 'company_id', 'partner_id', 'state', 'invoice_status', 'date_order', 'amount_total', 'create_date', 'create_uid']],
+    pol: ['purchase.order.line', [['order_id.create_date', '>=', f], ['display_type', '=', false]], ['order_id', 'company_id', 'product_id', 'product_qty', 'qty_received', 'qty_invoiced', 'price_unit', 'discount', 'date_planned']],
+    pick: ['stock.picking', ['|', ['create_date', '>=', f], ['state', 'not in', ['done', 'cancel']]], ['name', 'company_id', 'partner_id', 'state', 'origin', 'scheduled_date', 'date_done', 'picking_type_code', 'sale_id', 'return_id', 'create_uid']],
+    sm: ['stock.move', [['date', '>=', f], ['state', '=', 'done']], ['picking_id', 'company_id', 'product_id', 'quantity', 'date', 'sale_line_id', 'purchase_line_id', 'is_inventory', 'origin_returned_move_id', 'location_id', 'location_dest_id', 'location_usage', 'location_dest_usage', 'create_uid']],
+    mv: ['account.move', ['|', ['create_date', '>=', f], ['state', '=', 'draft']], ['name', 'ref', 'company_id', 'partner_id', 'commercial_partner_id', 'journal_id', 'move_type', 'state', 'payment_state', 'date', 'invoice_date', 'invoice_date_due', 'invoice_payment_term_id', 'amount_untaxed', 'amount_tax', 'amount_total', 'amount_residual', 'invoice_origin', 'vehicle_id', 'vehicle_number', 'reversed_entry_id', 'posted_before', 'origin_payment_id', 'statement_line_id', 'create_uid']],
+    ml: ['account.move.line', [['move_id.create_date', '>=', f], ['parent_state', '=', 'posted']], ['move_id', 'company_id', 'journal_id', 'account_id', 'partner_id', 'date', 'balance', 'display_type', 'product_id', 'quantity', 'price_unit', 'discount', 'price_subtotal', 'tax_ids', 'sale_line_ids', 'purchase_line_id', 'name']],
+    open: ['account.move.line', [['parent_state', '=', 'posted'], ['account_id.account_type', 'in', ['asset_receivable', 'liability_payable']], ['reconciled', '=', false]], ['move_id', 'company_id', 'partner_id', 'date', 'date_maturity', 'amount_residual', 'account_id']],
+    pay: ['account.payment', [['date', '>=', from], ['state', 'not in', ['canceled', 'rejected']]], ['name', 'company_id', 'partner_id', 'amount', 'date', 'journal_id', 'payment_type', 'state', 'is_reconciled', 'is_matched', 'create_date', 'create_uid', 'memo']],
+    pdc: ['ucs.pdc', [], ['name', 'company_id', 'partner_id', 'payment_type', 'state', 'cheque_reference', 'cheque_date', 'amount', 'journal_id', 'deposit_date', 'bounce_date', 'cleared_date', 'registration_move_id', 'pdc_move_ids', 'create_uid']],
+    bsl: ['account.bank.statement.line', [['is_reconciled', '=', false]], ['company_id', 'journal_id', 'amount', 'move_id']],
+    exp: ['hr.expense', [['date', '>=', from]], ['name', 'company_id', 'employee_id', 'total_amount', 'date', 'state', 'account_move_id', 'create_date']],
+    quant: ['stock.quant', [['location_id.usage', '=', 'internal']], ['company_id', 'product_id', 'location_id', 'quantity', 'reserved_quantity']],
+    jr: ['account.journal', [], ['name', 'code', 'type', 'company_id', 'default_account_id']],
+    acc: ['account.account', [], ['name', 'account_type']]
+  };
+}
+/* the second read needs ids from the first: products and contacts that are really used */
+function audSpec2_(D, deep) {
+  const ids = L => L.reduce((o, x) => { if (x) o[x[0]] = 1; return o; }, {}), P = Object.keys(ids([].concat(D.sol, D.pol, D.quant, D.ml, D.sm).map(x => x.product_id))).map(Number), C = Object.keys(ids([].concat(D.so, D.mv, D.po).map(x => x.partner_id))).map(Number);
+  return { prod: ['product.product', [['id', 'in', P]], ['display_name', 'default_code', 'type', 'is_storable', 'standard_price', 'product_tmpl_id', 'categ_id', 'active']], part: ['res.partner', deep ? [] : [['id', 'in', C]], ['name', 'vat', 'phone', 'is_company', 'commercial_partner_id', 'active']] };
+}
+const audN_ = n => (Math.round(n * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+/* D = what was read, o = {today, from, deep, count: stock counts}. Gives a list of findings. */
+function audRules_(D, o) {
+  const F = [], today = o.today, co = x => x.company_id ? x.company_id[0] : 0, nm = x => x ? String(x[1]) : '', id = x => x ? x[0] : 0, r2 = n => Math.round(n * 100) / 100, eq = (a, b) => Math.abs(a - b) < 0.02;
+  const day = s => { if (!s) return ''; s = String(s); return s.length > 10 ? new Date(Date.parse(s.replace(' ', 'T') + 'Z') + 144e5).toISOString().slice(0, 10) : s; }, gap = (a, b) => Math.round((Date.parse(day(b)) - Date.parse(day(a))) / 864e5), age = s => gap(s, today), show = s => day(s).split('-').reverse().join('/');
+  const by = (L, k) => { const m = {}; L.forEach(x => { const v = typeof k === 'function' ? k(x) : x[k]; if (v !== '' && v != null && v !== 0) (m[v] = m[v] || []).push(x); }); return m; }, idx = L => { const m = {}; L.forEach(x => m[x.id] = x); return m; }, sum = (L, f) => r2(L.reduce((a, x) => a + (f(x) || 0), 0)), norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const add = (code, c, key, x) => { if (!AUD_CO[c]) return; F.push({ key: code + '|' + c + '|' + key, co: c, code: code, sev: x.sev || AUD_RULES[code][1], doc: x.doc || '', model: x.model || '', rec: x.rec || '', partner: x.partner || '', amt: r2(x.amt || 0), date: day(x.date), detail: x.d || '', by: x.by || '' }); };
+  const rec = (m, x) => ({ doc: x.name || '', model: m, rec: x.id, partner: nm(x.partner_id), by: nm(x.create_uid) }), W = (a, b) => Object.assign(a, b);
+  const SO = idx(D.so), PR = idx(D.prod), PT = idx(D.part), MV = idx(D.mv), PO = idx(D.po), ACC = idx(D.acc), SOL = idx(D.sol), POL = idx(D.pol), sis = { 1: 0, 2: 0 };
+  (o.companies || []).forEach(c => { sis[c.id] = c.partner_id[0]; }); const sister = (c, p) => p && p === sis[c === 1 ? 2 : 1];
+  const goods = p => { const x = PR[id(p)]; return !!x && x.is_storable; }, pname = p => nm(p).replace(/^\[[^\]]*\]\s*/, '');
+  // last buying price without VAT, from supplier invoices, else from purchase orders
+  const cost = {}; D.pol.forEach(l => { if (l.price_unit > 0) cost[co(l) + '|' + id(l.product_id)] = l.price_unit * (1 - (l.discount || 0) / 100); });
+  D.ml.forEach(l => { const m = MV[id(l.move_id)]; if (m && m.move_type === 'in_invoice' && l.display_type === 'product' && l.price_unit > 0 && l.product_id) cost[co(l) + '|' + id(l.product_id)] = l.price_unit * (1 - (l.discount || 0) / 100); });
+  const std = (c, x) => (o.cost && o.cost[c] ? o.cost[c][x.id] : x.standard_price) || 0, buy = l => { const x = PR[id(l.product_id)]; return cost[co(l) + '|' + id(l.product_id)] || (x ? std(co(l), x) : 0); };
+
+  const car = x => { const n = norm(x.vehicle_number || x.vehicle_plate); return n && !/^(noplate|misc|na|nil|none)/.test(n) ? n : x.vehicle_id && !/no plate|misc/i.test(nm(x.vehicle_id)) ? norm(nm(x.vehicle_id).split('/').pop()) : ''; }; // the plate, never the general No Plate vehicle
+  /* ---- sales ---- */
+  const solBy = by(D.sol, l => id(l.order_id)), sig = L => (L || []).filter(l => l.product_id).map(l => id(l.product_id) + 'x' + l.product_uom_qty + '@' + r2(l.price_unit)).sort().join(',');
+  const mlSO = {}; D.ml.forEach(l => (l.sale_line_ids || []).forEach(s => (mlSO[s] = mlSO[s] || []).push(l)));
+  D.so.forEach(s => {
+    const L = solBy[s.id] || [], c = co(s), R = rec('sale.order', s);
+    if (s.state === 'draft' || s.state === 'sent') { if (age(s.date_order) > 7) add('SO_QUOTE', c, s.id, W(R, { amt: s.amount_total, date: s.date_order, d: 'Open for ' + age(s.date_order) + ' days.' })); return; }
+    if (s.state === 'cancel') {
+      const del = L.filter(l => l.qty_delivered > 0 && goods(l.product_id)), inv = L.filter(l => l.qty_invoiced > 0);
+      if (del.length || inv.length) add('SO_CANCEL', c, s.id, W(R, { amt: s.amount_total, date: s.date_order, d: (del.length ? 'Delivered: ' + del.map(l => l.qty_delivered + ' x ' + pname(l.product_id)).join(', ') + '. ' : '') + (inv.length ? 'It still has an invoice.' : '') })); return;
+    }
+    const each = f => L.filter(l => !l.is_downpayment && f(l)), txt = (A, f) => A.slice(0, 4).map(f).join('; ') + (A.length > 4 ? '; and ' + (A.length - 4) + ' more' : '');
+    const unb = each(l => l.qty_delivered > l.qty_invoiced + 0.001 && l.price_unit > 0); if (unb.length && age(s.date_order) >= 1) add('SO_BILL', c, s.id, W(R, { sev: age(s.date_order) > 2 ? 3 : 2, amt: sum(unb, l => (l.qty_delivered - l.qty_invoiced) * l.price_unit * (1 - (l.discount || 0) / 100)), date: s.date_order, d: txt(unb, l => (r2(l.qty_delivered - l.qty_invoiced)) + ' x ' + (pname(l.product_id) || l.name)) + '. Delivered ' + age(s.date_order) + ' days after the order date without an invoice.' }));
+    const ov = each(l => l.qty_invoiced > Math.max(l.product_uom_qty, l.qty_delivered) + 0.001); if (ov.length) add('SO_OVER', c, s.id, W(R, { amt: sum(ov, l => (l.qty_invoiced - l.product_uom_qty) * l.price_unit), date: s.date_order, d: txt(ov, l => pname(l.product_id) + ': ordered ' + l.product_uom_qty + ', invoiced ' + l.qty_invoiced) + '. Invoices: ' + [...new Set([].concat(...ov.map(l => (mlSO[l.id] || []).map(x => nm(x.move_id).split(' ')[0]))))].join(', ') }));
+    const nd = each(l => goods(l.product_id) && l.qty_invoiced > l.qty_delivered + 0.001), ret = nd.filter(l => D.sm.some(m => id(m.sale_line_id) === l.id && m.origin_returned_move_id));
+    if (ret.length) add('RET_NOCN', c, s.id, W(R, { amt: sum(ret, l => (l.qty_invoiced - l.qty_delivered) * l.price_unit), date: s.date_order, d: txt(ret, l => (l.qty_invoiced - l.qty_delivered) + ' x ' + pname(l.product_id)) + ' came back, but the invoice is not credited.' }));
+    else if (nd.length) add('SO_NODEL', c, s.id, W(R, { sev: age(s.date_order) > 0 ? 3 : 2, amt: sum(nd, l => (l.qty_invoiced - l.qty_delivered) * l.price_unit), date: s.date_order, d: txt(nd, l => pname(l.product_id) + ': invoiced ' + l.qty_invoiced + ', delivered ' + l.qty_delivered) }));
+    const dv = each(l => goods(l.product_id) && l.qty_delivered > l.product_uom_qty + 0.001); if (dv.length) add('SO_DELOVER', c, s.id, W(R, { date: s.date_order, amt: sum(dv, l => (l.qty_delivered - l.product_uom_qty) * l.price_unit), d: txt(dv, l => pname(l.product_id) + ': ordered ' + l.product_uom_qty + ', delivered ' + l.qty_delivered) }));
+    const z = each(l => l.product_id && l.product_uom_qty > 0 && l.price_subtotal <= 0 && !l.is_complimentary && !(L.some(k => k.price_unit < 0))); if (z.length) add('SO_ZERO', c, s.id, W(R, { sev: z.some(l => goods(l.product_id)) ? 3 : 1, date: s.date_order, d: txt(z, l => l.product_uom_qty + ' x ' + pname(l.product_id)) }));
+    const lo = each(l => goods(l.product_id) && l.price_subtotal > 0 && l.product_uom_qty > 0 && buy(l) > 0 && l.price_subtotal / l.product_uom_qty < buy(l) - 0.01); if (lo.length && !sister(c, id(s.partner_id))) add('SO_LOSS', c, s.id, W(R, { amt: sum(lo, l => buy(l) * l.product_uom_qty - l.price_subtotal), date: s.date_order, d: txt(lo, l => pname(l.product_id) + ': sold ' + audN_(l.price_subtotal / l.product_uom_qty) + ', bought ' + audN_(buy(l))) }));
+    const di = each(l => l.discount >= 20); if (di.length) add('SO_DISC', c, s.id, W(R, { amt: sum(di, l => l.price_unit * l.product_uom_qty * l.discount / 100), date: s.date_order, d: txt(di, l => l.discount + '% on ' + pname(l.product_id)) }));
+    const pd = []; let pda = 0; L.forEach(l => (mlSO[l.id] || []).forEach(m => { const v = MV[id(m.move_id)]; if (v && v.move_type === 'out_invoice' && !l.is_downpayment && !eq(m.price_unit * (1 - (m.discount || 0) / 100), l.price_unit * (1 - (l.discount || 0) / 100))) { pda += Math.abs(m.price_unit * (1 - (m.discount || 0) / 100) - l.price_unit * (1 - (l.discount || 0) / 100)) * m.quantity; pd.push(pname(l.product_id) + ': order ' + audN_(l.price_unit) + ', invoice ' + v.name + ' ' + audN_(m.price_unit)); } })); if (pd.length) add('SO_PRICE', c, s.id, W(R, { date: s.date_order, amt: pda, d: pd.slice(0, 4).join('; ') + '.' }));
+  });
+  Object.values(by(D.so.filter(s => s.state !== 'cancel' && s.amount_total > 0), s => co(s) + '|' + id(s.partner_id) + '|' + s.amount_total)).forEach(A => { A.sort((a, b) => a.id - b.id); for (let i = 1; i < A.length; i++) { const a = A[i - 1], b = A[i]; if (Math.abs(gap(a.date_order, b.date_order)) > 2 || !sig(solBy[a.id]) || sig(solBy[a.id]) !== sig(solBy[b.id])) continue; if (car(a) && car(b) && car(a) !== car(b)) continue; if (a.client_order_ref && b.client_order_ref && a.client_order_ref !== b.client_order_ref) continue;
+    add('SO_DUP', co(b), b.id, W(rec('sale.order', b), { sev: car(a) && car(a) === car(b) ? 3 : 2, amt: b.amount_total, date: b.date_order, d: 'Same customer, items and amount as ' + a.name + ' of ' + show(a.date_order) + '.' + (car(a) && car(a) === car(b) ? ' Also the same vehicle.' : '') })); } });
+
+  /* ---- deliveries and stock ---- */
+  D.pick.forEach(p => {
+    const c = co(p), R = rec('stock.picking', p), T = { outgoing: 'Delivery', incoming: 'Receipt', internal: 'Transfer' }[p.picking_type_code] || 'Transfer';
+    if (p.state !== 'done' && p.state !== 'cancel') { const n = age(p.scheduled_date); if (n >= 1) add(p.state === 'confirmed' && p.picking_type_code === 'outgoing' ? 'DEL_WAIT' : 'DEL_LATE', c, p.id, W(R, { sev: p.picking_type_code === 'internal' ? 1 : n > 3 ? 3 : 2, date: p.scheduled_date, d: T + (p.origin ? ' for ' + p.origin : '') + ', planned ' + n + (n === 1 ? ' day' : ' days') + ' ago.' })); }
+    if (p.state === 'done' && !p.return_id && !/^Return/i.test(p.origin || '')) {
+      const M = D.sm.filter(m => id(m.picking_id) === p.id); if (!M.length) return;
+      if (p.picking_type_code === 'outgoing' && !p.sale_id && !M.some(m => m.sale_line_id)) add('DEL_NOSO', c, p.id, W(R, { date: p.date_done, d: M.slice(0, 4).map(m => m.quantity + ' x ' + pname(m.product_id)).join('; ') }));
+      if (p.picking_type_code === 'incoming' && !M.some(m => m.purchase_line_id || m.sale_line_id)) add('REC_NOPO', c, p.id, W(R, { date: p.date_done, d: M.slice(0, 4).map(m => m.quantity + ' x ' + pname(m.product_id)).join('; ') }));
+    }
+  });
+  D.quant.forEach(q => { const c = co(q), R = { doc: pname(q.product_id), model: 'product.product', rec: id(q.product_id) };
+    if (q.quantity < -0.001) add('STK_NEG', c, q.id, W(R, { d: 'Odoo shows ' + q.quantity + ' in ' + nm(q.location_id) + '.' })); else if (q.reserved_quantity > q.quantity + 0.001) add('STK_RES', c, q.id, W(R, { d: 'In stock ' + q.quantity + ', reserved ' + q.reserved_quantity + ' in ' + nm(q.location_id) + '.' })); });
+  Object.values(by(D.quant.filter(q => q.quantity > 0 && /^[^\/]+\/Stock$/.test(nm(q.location_id))), q => id(q.location_id))).forEach(A => add('STK_ROOT', co(A[0]), id(A[0].location_id), { doc: nm(A[0].location_id), model: 'stock.location', rec: id(A[0].location_id), d: sum(A, q => q.quantity) + ' pieces of ' + A.length + ' items: ' + A.slice(0, 5).map(q => q.quantity + ' x ' + pname(q.product_id)).join('; ') + (A.length > 5 ? '; ...' : '') }));
+  [1, 2].forEach(c => { const Q = Object.values(by(D.quant.filter(q => co(q) === c && q.quantity > 0), q => id(q.product_id))).map(A => ({ p: PR[id(A[0].product_id)], n: sum(A, q => q.quantity) })).filter(x => x.p && x.p.is_storable), Z = Q.filter(x => !std(c, x.p)).sort((a, b) => b.n - a.n);
+    if (Z.length) add('STK_COST', c, 'all', { sev: Z.length > Q.length / 4 ? 3 : 2, doc: Z.length + ' of ' + Q.length + ' items', d: sum(Z, x => x.n) + ' pieces in stock count as AED 0. Biggest: ' + Z.slice(0, 6).map(x => x.n + ' x ' + x.p.display_name.replace(/^\[[^\]]*\]\s*/, '')).join('; ') }); });
+  const adj = D.sm.filter(m => m.is_inventory), start = {}; adj.forEach(m => { const c = co(m), d = day(m.date), k = c + '|' + d; start[k] = (start[k] || 0) + 1; }); // days with 40 or more are the opening count
+  adj.filter(m => (m.location_dest_usage === 'internal') !== (m.location_usage === 'internal') && start[co(m) + '|' + day(m.date)] < 40 && age(m.date) <= 30).forEach(m => { const inn = m.location_dest_usage === 'internal'; add('STK_ADJ', co(m), m.id, { sev: m.quantity >= 4 ? 2 : 1, doc: pname(m.product_id), model: 'product.product', rec: id(m.product_id), date: m.date, by: nm(m.create_uid), d: (inn ? '+' : '-') + m.quantity + ' in ' + nm(inn ? m.location_dest_id : m.location_id) + ' on ' + show(m.date) + '.' }); });
+
+  /* ---- customer invoices, supplier invoices, credit notes ---- */
+  const mlBy = by(D.ml, l => id(l.move_id)), prodL = m => (mlBy[m.id] || []).filter(l => l.display_type === 'product'), msig = m => prodL(m).map(l => id(l.product_id) + 'x' + l.quantity).sort().join(','), slines = m => [].concat(...prodL(m).map(l => l.sale_line_ids || []));
+  const MAPS = {}, INV = D.mv.filter(m => m.move_type !== 'entry' && m.state !== 'cancel'), OUT = INV.filter(m => m.move_type === 'out_invoice'), IN = INV.filter(m => m.move_type === 'in_invoice' || m.move_type === 'in_receipt'), what = m => ({ out_invoice: 'Invoice', in_invoice: 'Supplier invoice', out_refund: 'Credit note', in_refund: 'Supplier credit note', in_receipt: 'Purchase receipt', out_receipt: 'Sales receipt' })[m.move_type] || 'Entry';
+  INV.forEach(m => {
+    const c = co(m), R = W(rec('account.move', m), { amt: m.amount_total, date: m.invoice_date || m.date }), L = prodL(m), sale = /^out/.test(m.move_type); if (!R.doc || R.doc === '/') R.doc = what(m) + ' draft';
+    if (m.state === 'draft') { if (m.posted_before && sale) add('INV_BACK', c, m.id, W(R, { d: 'It was confirmed before' + (m.payment_state === 'paid' ? ' and even paid' : '') + '. Order ' + (m.invoice_origin || 'unknown') + '.' })); else if (age(m.invoice_date || m.date) >= 1) add('INV_DRAFT', c, m.id, W(R, { d: what(m) + (m.ref ? ' ' + m.ref : '') + (m.invoice_origin ? ' for ' + m.invoice_origin : '') + '.' })); return; }
+    if (day(m.date) > today || day(m.invoice_date) > today) add('INV_FUT', c, m.id, W(R, { d: what(m) + (m.ref ? ' ' + m.ref : '') + '. Invoice date ' + show(m.invoice_date) + ', booked on ' + show(m.date) + '.' }));
+    const nv = L.filter(l => !(l.tax_ids || []).length && Math.abs(l.balance) > 0.01), all5 = L.length && !nv.length && Math.abs(m.amount_tax) > 0.001;
+    if (nv.length && !(m.move_type === 'in_receipt')) add('INV_VAT', c, m.id, W(R, { sev: sale ? 3 : 2, d: 'No VAT chosen on: ' + nv.slice(0, 3).map(l => pname(l.product_id) || l.name).join('; ') })); else if (all5 && Math.abs(m.amount_tax - m.amount_untaxed * 0.05) > 0.06 && m.amount_tax < m.amount_untaxed) add('INV_VAT', c, m.id, W(R, { d: 'VAT is ' + audN_(m.amount_tax) + ', but 5% of ' + audN_(m.amount_untaxed) + ' is ' + audN_(m.amount_untaxed * 0.05) + '.' }));
+    if (m.move_type === 'out_invoice') { if (!slines(m).length) add('INV_NOSO', c, m.id, W(R, { sev: L.some(l => goods(l.product_id)) ? 2 : 1, d: L.slice(0, 3).map(l => l.quantity + ' x ' + (pname(l.product_id) || l.name)).join('; ') })); }
+    const wrong = [], svc = (l, w) => { const k = c + '-' + id(l.product_id) + '-' + id(l.account_id); (MAPS[k] = MAPS[k] || { c: c, l: l, w: w, n: 0, amt: 0, inv: [] }); MAPS[k].n++; MAPS[k].amt += Math.abs(l.balance); MAPS[k].inv.push(m.name); }; L.forEach(l => { const a = ACC[id(l.account_id)], p = PR[id(l.product_id)], t = a ? a.account_type : ''; if (!a || l.is_downpayment) return;
+      if (sale) { if (!/^income/.test(t)) wrong.push([3, (pname(l.product_id) || l.name) + ' is on ' + nm(l.account_id)]); else if (p && p.type === 'service' && /^sales/i.test(a.name) && !/service/i.test(a.name)) svc(l, 'The service'); else if (p && p.is_storable && /service/i.test(a.name)) svc(l, 'The item'); }
+      else { if (/^income|receivable|payable|asset_cash/.test(t)) wrong.push([3, (pname(l.product_id) || l.name) + ' is on ' + nm(l.account_id)]); else if (p && p.is_storable && /^expense/.test(t) && m.move_type === 'in_invoice') add('BILL_COST', c, m.id + '-' + l.id, W(rec('account.move', m), { amt: Math.abs(l.balance), date: m.invoice_date, d: pname(l.product_id) + ' is on ' + nm(l.account_id) + '.' })); } });
+    if (wrong.length) add('ACC_MAP', c, m.id, W(R, { sev: Math.max(...wrong.map(x => x[0])), d: wrong.slice(0, 3).map(x => x[1]).join('; ') }));
+    if (sale && !m.partner_id) add('ACC_NOPART', c, m.id, W(R, { d: what(m) }));
+  });
+  Object.keys(MAPS).forEach(k => { const x = MAPS[k]; add('ACC_MAP', x.c, 'p' + k, { doc: pname(x.l.product_id), model: 'product.product', rec: id(x.l.product_id), amt: x.amt, d: x.w + ' goes to ' + nm(x.l.account_id) + ' on ' + x.n + (x.n === 1 ? ' invoice line' : ' invoice lines') + ': ' + x.inv.slice(0, 5).join(', ') + (x.inv.length > 5 ? ', ...' : '') + '. Correct the account on the item, then new invoices are right.' }); });
+  // double customer invoices
+  Object.values(by(OUT.filter(m => m.amount_total > 0), m => co(m) + '|' + id(m.commercial_partner_id || m.partner_id) + '|' + m.amount_total)).forEach(A => { A.sort((a, b) => a.id - b.id); for (let i = 1; i < A.length; i++) for (let j = i - 1; j >= 0; j--) { const a = A[j], b = A[i], sl = slines(b), so = slines(a).some(x => sl.indexOf(x) >= 0) || (a.invoice_origin && a.invoice_origin === b.invoice_origin), va = car(a), vb = car(b), lines = msig(a) && msig(a) === msig(b);
+    if (!so && (Math.abs(gap(a.invoice_date || a.date, b.invoice_date || b.date)) > 5 || !lines || (va && vb && va !== vb))) continue; if (D.mv.some(r => r.state === 'posted' && [a.id, b.id].indexOf(id(r.reversed_entry_id)) >= 0)) continue;
+    add('INV_DUP', co(b), b.id, W(rec('account.move', b), { sev: so || (va && va === vb) ? 3 : 2, amt: b.amount_total, date: b.invoice_date || b.date, d: 'Same customer, ' + (lines ? 'items' : 'order') + ' and amount as invoice ' + a.name + ' of ' + show(a.invoice_date || a.date) + '.' + (so ? ' Both are for the same order.' : va && va === vb ? ' Also the same vehicle.' : '') })); break; } });
+  // double supplier invoices: same number, or same amount
+  const seenB = {}; Object.values(by(IN.filter(m => norm(m.ref)), m => co(m) + '|' + id(m.commercial_partner_id || m.partner_id) + '|' + norm(m.ref))).forEach(A => { A.sort((a, b) => a.id - b.id); A.slice(1).forEach(b => { seenB[b.id] = 1; add('BILL_DUP', co(b), b.id, W(rec('account.move', b), { doc: b.name || b.ref, amt: b.amount_total, date: b.invoice_date, d: 'The number ' + b.ref + ' is already on ' + (A[0].name || 'a draft') + ' (AED ' + audN_(A[0].amount_total) + ').' })); }); });
+  Object.values(by(IN.filter(m => m.amount_total > 0), m => co(m) + '|' + id(m.commercial_partner_id || m.partner_id) + '|' + m.amount_total)).forEach(A => { A.sort((a, b) => a.id - b.id); for (let i = 1; i < A.length; i++) { const a = A[i - 1], b = A[i]; if (seenB[b.id] || Math.abs(gap(a.invoice_date || a.date, b.invoice_date || b.date)) > 30) continue; const same = msig(a) && msig(a) === msig(b), nr = !a.ref || !b.ref; if (!same && !nr) continue; add('BILL_DUP', co(b), b.id, W(rec('account.move', b), { sev: same && nr ? 3 : 2, doc: b.name || b.ref || 'draft', amt: b.amount_total, date: b.invoice_date, d: 'Same supplier and amount as ' + (a.name || a.ref || 'a draft') + ' of ' + show(a.invoice_date || a.date) + '. Numbers: ' + (a.ref || 'none') + ' and ' + (b.ref || 'none') + '.' })); } });
+  IN.filter(m => m.state === 'posted' && m.move_type === 'in_invoice').forEach(m => { const c = co(m), R = () => W(rec('account.move', m), { amt: m.amount_total, date: m.invoice_date }), L = prodL(m); if (!norm(m.ref)) add('BILL_REF', c, m.id, W(R(), { d: 'Supplier invoice of ' + show(m.invoice_date) + '.' })); const g = L.filter(l => goods(l.product_id) && !l.purchase_line_id); if (g.length) add('BILL_NOPO', c, m.id, W(R(), { d: g.slice(0, 4).map(l => l.quantity + ' x ' + pname(l.product_id)).join('; ') })); });
+  Object.values(by(IN.filter(m => m.state === 'posted' && m.amount_tax > 0 && PT[id(m.partner_id)] && !sister(co(m), id(m.partner_id))), m => co(m) + '|' + id(m.commercial_partner_id || m.partner_id))).forEach(A => { const p = PT[id(A[0].commercial_partner_id)] || PT[id(A[0].partner_id)]; if (p && !String(p.vat || '').replace(/\D/g, '')) add('BILL_TRN', co(A[0]), p.id, { doc: p.name, model: 'res.partner', rec: p.id, partner: p.name, amt: sum(A, m => m.amount_tax), date: A[0].invoice_date, d: 'VAT of AED ' + audN_(sum(A, m => m.amount_tax)) + ' on ' + A.length + (A.length === 1 ? ' invoice.' : ' invoices.') }); });
+  // numbers
+  [1, 2].forEach(c => { const N = [...new Set(D.mv.filter(m => co(m) === c && m.move_type === 'out_invoice' && /\d+$/.test(m.name || '')).map(m => +m.name.match(/\d+$/)[0]))].sort((a, b) => a - b); for (let i = 1; i < N.length; i++) { const n = N[i] - N[i - 1] - 1; if (n > 0 && n <= 20) { const a = N[i - 1] + 1, b = N[i] - 1; add('INV_GAP', c, a, { doc: a === b ? String(a) : a + ' to ' + b, d: (n === 1 ? 'This number is' : n + ' numbers are') + ' not in Odoo, between ' + N[i - 1] + ' and ' + N[i] + '.' }); } } });
+  // credit notes
+  const CN = INV.filter(m => m.move_type === 'out_refund' || m.move_type === 'in_refund'), cnBy = by(CN, m => id(m.reversed_entry_id));
+  CN.forEach(m => { const c = co(m), R = () => W(rec('account.move', m), { amt: m.amount_total, date: m.invoice_date || m.date }); if (m.state !== 'posted') return; if (!m.reversed_entry_id) add('CN_NOINV', c, m.id, W(R(), { d: what(m) + (m.ref ? ': ' + m.ref : '') }));
+    if (m.move_type === 'out_refund') { const g = prodL(m).filter(l => goods(l.product_id)), back = g.filter(l => (l.sale_line_ids || []).some(s => D.sm.some(x => id(x.sale_line_id) === s && x.origin_returned_move_id))); if (g.length && !back.length) add('CN_NORET', c, m.id, W(R(), { d: g.slice(0, 4).map(l => l.quantity + ' x ' + pname(l.product_id)).join('; ') })); } });
+  Object.keys(cnBy).forEach(k => { const A = cnBy[k].filter(m => m.state === 'posted'), v = MV[k]; if (v && A.length && sum(A, m => m.amount_total) > v.amount_total + 0.02) add('CN_OVER', co(v), v.id, W(rec('account.move', v), { amt: sum(A, m => m.amount_total) - v.amount_total, date: A[0].invoice_date, d: 'Invoice AED ' + audN_(v.amount_total) + ', credited AED ' + audN_(sum(A, m => m.amount_total)) + ' with ' + A.map(m => m.name).join(', ') + '.' })); });
+
+  /* ---- purchases ---- */
+  const polBy = by(D.pol, l => id(l.order_id)), mlPO = by(D.ml, l => id(l.purchase_line_id));
+  D.po.forEach(p => { const c = co(p), R = () => W(rec('purchase.order', p), { amt: p.amount_total, date: p.date_order }), L = polBy[p.id] || []; if (p.state === 'cancel') return;
+    if (p.state !== 'purchase' && p.state !== 'done') { if (age(p.create_date) > 5) add('PO_OLD', c, p.id, W(R(), { d: 'Not confirmed for ' + age(p.create_date) + ' days.' })); return; }
+    const u = L.filter(l => l.qty_received > l.qty_invoiced + 0.001); if (u.length && age(p.date_order) >= 3) add('PO_BILL', c, p.id, W(R(), { sev: age(p.date_order) > 10 ? 3 : 2, amt: sum(u, l => (l.qty_received - l.qty_invoiced) * l.price_unit), d: u.slice(0, 4).map(l => r2(l.qty_received - l.qty_invoiced) + ' x ' + pname(l.product_id)).join('; ') }));
+    const v = L.filter(l => goods(l.product_id) && l.qty_invoiced > l.qty_received + 0.001); if (v.length) add('PO_OVER', c, p.id, W(R(), { amt: sum(v, l => (l.qty_invoiced - l.qty_received) * l.price_unit), d: v.slice(0, 4).map(l => pname(l.product_id) + ': received ' + l.qty_received + ', invoiced ' + l.qty_invoiced).join('; ') }));
+    const w = L.filter(l => goods(l.product_id) && l.qty_received < l.product_qty - 0.001 && l.date_planned && age(l.date_planned) > 3); if (w.length) add('PO_OLD', c, p.id, W(R(), { d: 'Not received: ' + w.slice(0, 4).map(l => (l.product_qty - l.qty_received) + ' x ' + pname(l.product_id)).join('; ') }));
+    const pr = []; let dif = 0; L.forEach(l => (mlPO[l.id] || []).forEach(m => { const x = MV[id(m.move_id)]; if (!x || x.move_type !== 'in_invoice') return; const a = l.price_unit * (1 - (l.discount || 0) / 100), b = m.price_unit * (1 - (m.discount || 0) / 100); if (Math.abs(a - b) > Math.max(0.05, a * 0.005)) { dif += (b - a) * m.quantity; pr.push(pname(l.product_id) + ': ordered at ' + audN_(a) + ', invoiced at ' + audN_(b)); } })); if (pr.length && Math.abs(dif) >= 1) add('PO_PRICE', c, p.id, W(R(), { sev: dif > 50 ? 3 : 2, amt: Math.abs(dif), d: pr.slice(0, 4).join('; ') + '. Difference AED ' + audN_(dif) + '.' })); });
+  if (o.deep) Object.values(by(D.pol.filter(l => l.price_unit > 0 && goods(l.product_id) && PO[id(l.order_id)] && PO[id(l.order_id)].state !== 'cancel'), l => id(l.product_id))).forEach(A => { A.sort((a, b) => a.id - b.id); const a = A[A.length - 2], b = A[A.length - 1]; if (a && !sister(co(b), id(PO[id(b.order_id)].partner_id)) && Math.abs(b.price_unit / a.price_unit - 1) > 0.25) add('PO_COST', co(b), b.id, W(rec('purchase.order', PO[id(b.order_id)]), { date: PO[id(b.order_id)].date_order, amt: Math.abs(b.price_unit - a.price_unit) * b.product_qty, d: pname(b.product_id) + ': before ' + audN_(a.price_unit) + ', now ' + audN_(b.price_unit) + '.' })); });
+
+  /* ---- between the two companies ---- */
+  const icoIn = IN.filter(m => sister(co(m), id(m.commercial_partner_id || m.partner_id))), used = {};
+  OUT.filter(m => m.state === 'posted' && sister(co(m), id(m.commercial_partner_id || m.partner_id))).forEach(m => { const b = icoIn.filter(x => !used[x.id] && co(x) !== co(m) && eq(x.amount_total, m.amount_total) && Math.abs(gap(m.invoice_date, x.invoice_date || x.date)) <= 20)[0]; if (b) { used[b.id] = 1; if (b.state === 'draft') add('ICO_MISS', co(b), 'd' + b.id, W(rec('account.move', b), { sev: 2, doc: b.name || 'draft', amt: b.amount_total, date: m.invoice_date, d: 'Invoice ' + m.name + ' of ' + AUD_CO[co(m)] + ' is here only as a draft.' })); return; }
+    if (age(m.invoice_date) >= 1) add('ICO_MISS', co(m) === 1 ? 2 : 1, 'o' + m.id, W(rec('account.move', m), { amt: m.amount_total, date: m.invoice_date, d: AUD_CO[co(m)] + ' sent invoice ' + m.name + ', but it is not entered here as a supplier invoice with this amount.' })); });
+  icoIn.filter(m => !used[m.id] && m.state === 'posted').forEach(m => add('ICO_MISS', co(m) === 1 ? 2 : 1, 'i' + m.id, W(rec('account.move', m), { amt: m.amount_total, date: m.invoice_date, d: AUD_CO[co(m)] + ' has the supplier invoice ' + (m.ref || m.name) + ', but there is no sales invoice with this amount here.' })));
+
+  /* ---- payments ---- */
+  Object.values(by(D.pay.filter(p => p.amount > 0 && p.state !== 'draft'), p => [co(p), id(p.partner_id), p.payment_type, p.amount].join('|'))).forEach(A => { A.sort((a, b) => a.id - b.id); for (let i = 1; i < A.length; i++) { const a = A[i - 1], b = A[i], n = Math.abs(gap(a.date, b.date)), both = a.is_reconciled && b.is_reconciled; if (n > 3 || (both && norm(a.memo) !== norm(b.memo)) || (both && !norm(a.memo))) continue; add('PAY_DUP', co(b), b.id, W(rec('account.payment', b), { sev: both ? 2 : 3, amt: b.amount, date: b.date, d: 'Same name and amount as ' + a.name + ' of ' + show(a.date) + ' (' + nm(a.journal_id) + ' and ' + nm(b.journal_id) + ')' + (b.memo ? ', for ' + b.memo : '') + '.' })); } });
+  D.pay.forEach(p => { const c = co(p), R = () => W(rec('account.payment', p), { amt: p.amount, date: p.date }); if (p.state === 'draft') { if (age(p.date) >= 1) add('PAY_FREE', c, p.id, W(R(), { d: 'The payment is still a draft.' })); return; }
+    if (!p.is_reconciled && age(p.date) >= 1) { const m = OUT.concat(IN).filter(x => co(x) === c && x.state === 'posted' && id(x.partner_id) === id(p.partner_id) && x.amount_residual > 0 && eq(x.amount_residual, p.amount))[0]; add('PAY_FREE', c, p.id, W(R(), { d: (p.payment_type === 'inbound' ? 'Received' : 'Paid') + ' in ' + nm(p.journal_id) + '.' + (m ? ' It fits the open invoice ' + m.name + '.' : '') })); }
+    if (p.state === 'in_process' && !p.is_matched && age(p.date) > 7) add('PAY_WAIT', c, p.id, W(R(), { d: nm(p.journal_id) + ', ' + age(p.date) + ' days.' })); });
+  Object.values(by(OUT.filter(m => m.state === 'posted' && m.amount_residual > 0.01 && /immediate/i.test(nm(m.invoice_payment_term_id)) && age(m.invoice_date) >= 2 && !sister(co(m), id(m.commercial_partner_id))), m => co(m) + '|' + id(m.commercial_partner_id || m.partner_id))).forEach(A => add('INV_CASH', co(A[0]), id(A[0].commercial_partner_id || A[0].partner_id), { doc: A.length === 1 ? A[0].name : A.length + ' invoices', model: A.length === 1 ? 'account.move' : 'res.partner', rec: A.length === 1 ? A[0].id : id(A[0].commercial_partner_id || A[0].partner_id), partner: nm(A[0].partner_id), amt: sum(A, m => m.amount_residual), date: A.map(m => m.invoice_date).sort()[0], d: 'Term is Immediate Payment. Open: ' + A.slice(0, 6).map(m => m.name).join(', ') + (A.length > 6 ? ', ...' : '') + '.' }));
+  Object.values(by(D.open.filter(l => l.partner_id), l => co(l) + '|' + id(l.partner_id) + '|' + (ACC[id(l.account_id)] || {}).account_type)).forEach(A => { const c = co(A[0]), ar = (ACC[id(A[0].account_id)] || {}).account_type === 'asset_receivable', t = sum(A, l => l.amount_residual), p = A[0].partner_id, R = { doc: nm(p), model: 'res.partner', rec: id(p), partner: nm(p) }; if (sister(c, id(p))) return;
+    if (ar && t < -1) add('PAY_CREDIT', c, id(p), W(R, { amt: -t, date: A[0].date, d: 'The account of this customer is AED ' + audN_(-t) + ' in credit.' })); if (!ar && t > 1) add('PAY_DEBIT', c, id(p), W(R, { amt: t, date: A[0].date, d: 'We paid AED ' + audN_(t) + ' more than the invoices in Odoo.' }));
+    if (ar) { const O = A.filter(l => l.amount_residual > 0 && l.date_maturity && age(l.date_maturity) > 30), s = sum(O, l => l.amount_residual); if (s > 500 && t > 500) add('INV_LATE', c, id(p), W(R, { sev: s > 20000 ? 2 : 1, amt: Math.min(s, t), date: O.map(l => l.date_maturity).sort()[0], d: O.length + ' open lines, the oldest since ' + show(O.map(l => l.date_maturity).sort()[0]) + '.' })); } });
+  Object.values(by(D.bsl, l => id(l.journal_id))).forEach(A => add('BNK_OPEN', co(A[0]), id(A[0].journal_id), { doc: nm(A[0].journal_id), model: 'account.journal', rec: id(A[0].journal_id), amt: sum(A, l => Math.abs(l.amount)), d: A.length + (A.length === 1 ? ' line is' : ' lines are') + ' not matched.' }));
+
+  /* ---- post-dated cheques ---- */
+  const JR = idx(D.jr), BAL = {}; (o.balances || []).forEach(b => BAL[b.co + '|' + b.acc] = b.bal);
+  const chq = s => String(s || '').split(/[^0-9]+/).filter(x => x.length > 2).map(x => String(+x)), liveP = D.pdc.filter(p => ['cancelled', 'returned', 'draft'].indexOf(p.state) < 0), nums = {};
+  D.pdc.forEach(p => { const c = co(p), inb = p.payment_type === 'inbound', R = () => W(rec('ucs.pdc', p), { amt: p.amount, date: p.cheque_date }), no = 'Cheque ' + (p.cheque_reference || 'without number') + ', dated ' + show(p.cheque_date); if (p.state === 'cancelled' || p.state === 'returned') return;
+    if (!p.cheque_reference || !p.cheque_date || !(p.amount > 0)) add('PDC_INFO', c, p.id, W(R(), { d: 'Missing: ' + [p.cheque_reference ? '' : 'number', p.cheque_date ? '' : 'date', p.amount > 0 ? '' : 'amount'].filter(Boolean).join(', ') + '.' }));
+    if ((p.state === 'holding' || p.state === 'draft') && p.cheque_date) { const n = age(p.cheque_date); if (n >= 1) add('PDC_LATE', c, p.id, W(R(), { d: no + '. ' + n + (n === 1 ? ' day' : ' days') + ' ago, still ' + (p.state === 'draft' ? 'a draft' : 'on hold') + (inb ? '.' : '. It is our cheque, check if the bank paid it.') })); else if (inb && n >= -3) add('PDC_SOON', c, p.id, W(R(), { d: no + '.' })); }
+    if (p.state === 'deposited' && age(p.deposit_date || p.cheque_date) > 4 && age(p.cheque_date) > 3) add('PDC_STUCK', c, p.id, W(R(), { d: no + '. Deposited on ' + show(p.deposit_date) + '.' }));
+    if (p.state === 'deposited' && p.deposit_date && gap(p.deposit_date, p.cheque_date) > 0) add('PDC_ENTRY', c, 'e' + p.id, W(R(), { sev: 1, d: no + ', but Odoo says it was deposited before, on ' + show(p.deposit_date) + '.' }));
+    if (p.state === 'bounced') add('PDC_BOUNCE', c, p.id, W(R(), { d: no + '. Bounced on ' + show(p.bounce_date) + '.' }));
+    if (p.state !== 'draft') { const n = (p.pdc_move_ids || []).length; if (!n && !p.registration_move_id) add('PDC_ENTRY', c, p.id, W(R(), { d: no + '. It is ' + p.state + ', but it has no entry in the accounts.' })); } });
+  liveP.forEach(p => chq(p.cheque_reference).forEach(n => { const k = [p.payment_type, p.payment_type === 'inbound' ? id(p.partner_id) : id(p.journal_id), n].join('|'); if (nums[k] && nums[k].id !== p.id) add('PDC_DUP', co(p), p.id, W(rec('ucs.pdc', p), { amt: p.amount, date: p.cheque_date, d: 'Cheque number ' + n + ' is also on ' + nums[k].name + '.' })); else nums[k] = p; }));
+  [1, 2].forEach(c => [['inbound', /post.?dated.*received/i, 1], ['outbound', /post.?dated.*issued/i, -1]].forEach(t => { const a = D.acc.filter(x => t[1].test(x.name)), b = sum(a, x => BAL[c + '|' + x.id]) * t[2], P = D.pdc.filter(p => co(p) === c && p.payment_type === t[0] && ['holding', 'bounced'].indexOf(p.state) >= 0), s = sum(P, p => p.amount); if (a.length && !eq(b, s)) add('PDC_SUM', c, t[0], { doc: t[0] === 'inbound' ? 'Cheques received' : 'Cheques issued', amt: Math.abs(b - s), d: 'Cheques on hold: AED ' + audN_(s) + '. Account ' + a[0].name + ': AED ' + audN_(b) + '. Difference AED ' + audN_(b - s) + '.' }); }));
+  Object.values(by(D.pdc.filter(p => p.payment_type === 'outbound' && p.state === 'holding' && p.cheque_date && age(p.cheque_date) >= -14), p => id(p.journal_id))).forEach(A => { const j = JR[id(A[0].journal_id)], b = j ? BAL[co(A[0]) + '|' + id(j.default_account_id)] : null, s = sum(A, p => p.amount); if (b != null && s > b) add('PDC_FUND', co(A[0]), id(A[0].journal_id), { doc: j.name, model: 'account.journal', rec: j.id, amt: s - b, date: A.map(p => p.cheque_date).sort()[0], d: A.length + ' cheques in the next 14 days: AED ' + audN_(s) + '. In the bank: AED ' + audN_(b) + '.' }); });
+
+  /* ---- accounts ---- */
+  (o.balances || []).forEach(b => { const a = ACC[b.acc]; if (!a || Math.abs(b.bal) < 1) return; const t = a.account_type, R = { doc: a.name, model: 'account.account', rec: a.id, amt: Math.abs(b.bal) }, s = 'The balance is AED ' + audN_(b.bal) + '.', c = b.co;
+    if (/suspense|unidentified|liquidity transfer/i.test(a.name)) return add('ACC_SUSP', c, a.id, W(R, { d: s })); if (t === 'asset_cash') { if (b.bal < 0) add('ACC_NEG', c, a.id, W(R, { d: s })); return; } if (/round|accumulated|allowance|provision|contra|discount|return/i.test(a.name)) return;
+    if (/^(asset_current|asset_fixed|asset_prepayments|asset_receivable|asset_non_current|expense)/.test(t) && b.bal < 0 || /^(liability|income)/.test(t) && b.bal > 0) add('ACC_SIGN', c, a.id, W(R, { d: s + ' This kind of account is normally ' + (/^(asset|expense)/.test(t) ? 'above' : 'below') + ' zero.' })); });
+  D.jr.filter(j => j.type === 'cash' && j.default_account_id).forEach(j => { const c = co(j), a = id(j.default_account_id), L = D.ml.filter(l => co(l) === c && id(l.account_id) === a), days = {}; L.forEach(l => days[l.date] = (days[l.date] || 0) + l.balance); let r = (BAL[c + '|' + a] || 0) - sum(L, l => l.balance); Object.keys(days).sort().forEach(d => { r += days[d]; if (r < -0.5) add('ACC_DAY', c, a + '-' + d, { doc: j.name, model: 'account.journal', rec: j.id, amt: -r, date: d, d: 'At the end of ' + show(d) + ' the cash was AED ' + audN_(r) + '.' }); }); });
+  const J2 = {}; D.jr.forEach(j => J2[j.id] = j); let first = {}; D.mv.forEach(m => { const c = co(m); if (m.move_type === 'entry' && /opening/i.test(m.ref || '') && (!first[c] || m.date > first[c])) first[c] = m.date; });
+  D.mv.filter(m => m.move_type === 'entry').forEach(m => { const j = J2[id(m.journal_id)] || {}, c = co(m), R = () => W(rec('account.move', m), { doc: m.name && m.name !== '/' ? m.name : 'Draft entry', amt: m.amount_total, date: m.date }); if (m.state === 'cancel') return;
+    if (m.state === 'draft') { if (age(m.date) >= 2 && (m.amount_total || age(m.date) > 10)) add('JRN_DRAFT', c, m.id, W(R(), { d: nm(m.journal_id) + (m.ref ? ': ' + m.ref : '') + '.' })); return; }
+    if (j.type === 'general' && !/^(CPDC|VPDC|EXCH|CABA|STJ|TAX)$/.test(j.code) && !/opening balance/i.test(m.ref || '')) add('JRN_MAN', c, m.id, W(R(), { sev: Math.abs(m.amount_total) > 5000 ? 2 : 1, d: nm(m.journal_id) + (m.ref ? ': ' + m.ref : '') + '.' }));
+    if (/^(CPDC|VPDC)$/.test(j.code) && !D.pdc.some(p => (p.pdc_move_ids || []).indexOf(m.id) >= 0 || id(p.registration_move_id) === m.id)) add('PDC_ENTRY', c, 'm' + m.id, W(R(), { d: 'This entry in ' + nm(m.journal_id) + ' does not belong to any cheque' + (m.ref ? ' (' + m.ref + ')' : '') + '.' }));
+    if (day(m.date) > today && !/^(CPDC|VPDC)$/.test(j.code)) add('INV_FUT', c, m.id, W(R(), { d: nm(m.journal_id) + ', booked on ' + show(m.date) + '.' })); });
+  D.ml.filter(l => !l.partner_id && /receivable|payable/.test((ACC[id(l.account_id)] || {}).account_type || '') && Math.abs(l.balance) > 0.01).forEach(l => { const m = MV[id(l.move_id)]; add('ACC_NOPART', co(l), 'l' + l.id, { doc: nm(l.move_id).split(' (')[0], model: 'account.move', rec: id(l.move_id), amt: Math.abs(l.balance), date: l.date, by: m ? nm(m.create_uid) : '', d: nm(l.account_id) + (l.name ? ': ' + String(l.name).slice(0, 80) : '') }); });
+  D.exp.forEach(e => { if (e.state === 'refused') return; const R = () => ({ doc: e.name, model: 'hr.expense', rec: e.id, partner: nm(e.employee_id), amt: e.total_amount, date: e.date }); if (['draft', 'submitted', 'approved'].indexOf(e.state) >= 0 && age(e.date) > 5) add('EXP_OPEN', co(e), e.id, W(R(), { d: 'It is ' + e.state + ' for ' + age(e.date) + ' days.' })); });
+  Object.values(by(D.exp.filter(e => e.state !== 'refused' && e.total_amount > 0), e => [co(e), id(e.employee_id), e.date, e.total_amount, norm(e.name)].join('|'))).forEach(A => A.slice(1).forEach(e => add('EXP_DUP', co(e), e.id, { doc: e.name, model: 'hr.expense', rec: e.id, partner: nm(e.employee_id), amt: e.total_amount, date: e.date, d: 'Same person, date, name and amount as another expense.' })));
+
+  /* ---- only on Sunday ---- */
+  if (o.deep) {
+    OUT.filter(m => m.state === 'posted' && m.amount_total > 10000).forEach(m => { const p = PT[id(m.commercial_partner_id)] || PT[id(m.partner_id)]; if (p && p.is_company && !String(p.vat || '').replace(/\D/g, '')) add('INV_TRN', co(m), m.id, W(rec('account.move', m), { amt: m.amount_total, date: m.invoice_date, d: 'The contact has no TRN.' })); });
+    const use = {}; [].concat(D.so, D.mv, D.po).forEach(x => { if (x.partner_id) (use[id(x.partner_id)] = use[id(x.partner_id)] || {})[co(x)] = 1; });
+    const word = s => norm(String(s || '').toLowerCase().replace(/\b(l\.?\s?l\.?\s?c\.?|fz\s?e|fzco|branch|br|est|trading|co)\b/g, ' ')), top = D.part.filter(p => p.active !== false && (!p.commercial_partner_id || id(p.commercial_partner_id) === p.id)), seen = {};
+    [['the same TRN', p => { const v = String(p.vat || '').replace(/\D/g, ''); return v.length === 15 ? v : ''; }], ['the same name', p => { const w = word(p.name); return w.length > 6 ? w : ''; }]].forEach(t => Object.values(by(top, t[1])).filter(A => A.length > 1 && A.some(p => use[p.id])).forEach(A => { const u = A.filter(p => use[p.id])[0], k = A.map(p => p.id).sort().join('-'); if (seen[k]) return; seen[k] = 1; Object.keys(use[u.id]).forEach(c => add('CUS_DUP', +c, u.id, { doc: u.name, model: 'res.partner', rec: u.id, partner: u.name, d: A.length + ' contacts with ' + t[0] + ': ' + A.slice(0, 4).map(p => p.name + ' (nr ' + p.id + ')').join('; ') + '.' })); }));
+    // Odoo stock against the last closed count: counted + what moved since then must be what Odoo shows
+    Object.keys(o.count || {}).forEach(c => { const all = o.count[c]; c = +c; const open0 = Object.keys(start).filter(k => k[0] === String(c) && start[k] >= 40).map(k => k.slice(2)).sort().pop() || '', W2 = all.filter(w => w.at.slice(0, 10) > open0), last = W2[W2.length - 1], lastDay = last ? last.at.slice(0, 10) : open0;
+      if (lastDay && gap(lastDay, today) > 45) add('STK_OLD', c, 'all', { doc: last ? last.wave : 'Opening count', date: lastDay, d: 'The last count is ' + gap(lastDay, today) + ' days old.' }); if (!last) return; // the counts before the opening became the opening stock
+      const zone = {}; W2.filter(w => gap(w.at.slice(0, 10), lastDay) <= 10).forEach(w => [...new Set(w.rows.map(r => r.zone))].forEach(z => zone[z] = w)); // a shop is counted zone by zone, the newest count of each zone is used
+      const need = [...new Set(D.quant.filter(q => co(q) === c && q.quantity > 0 && nm(q.location_id).split('/').length > 2).map(q => nm(q.location_id).split('/').pop()))]; if (need.some(z => !zone[z])) return;
+      const K = { wave: last.wave, at: Object.values(zone).map(w => w.at).sort()[0], rows: [].concat(...Object.keys(zone).map(z => zone[z].rows.filter(r => r.zone === z))) };
+      const T = {}, t = p => { const x = PR[id(p)]; return x && x.is_storable ? id(x.product_tmpl_id) : 0; }, nmT = {}, ref = {}; D.prod.forEach(p => { const n = p.display_name.replace(/^\[[^\]]*\]\s*/, '').replace(/\s*\([^()]*\)\s*$/, ''); nmT[key_(n)] = id(p.product_tmpl_id); if (p.default_code) ref[p.default_code] = id(p.product_tmpl_id); T[id(p.product_tmpl_id)] = T[id(p.product_tmpl_id)] || { n: n, p: p.id, odoo: 0, cnt: 0, mv: 0 }; });
+      const lost = []; K.rows.forEach(r => { const k = ref[r.ref] || nmT[key_(r.name)]; if (k) T[k].cnt += r.qty; else if (r.qty) lost.push(r); });
+      D.quant.filter(q => co(q) === c).forEach(q => { const k = t(q.product_id); if (k) T[k].odoo += q.quantity; });
+      const since = K.at.length > 10 ? new Date(Date.parse(K.at.replace(' ', 'T') + ':00Z') - 144e5).toISOString().slice(0, 19).replace('T', ' ') : K.at + ' 00:00:00';
+      D.sm.filter(m => co(m) === c && !m.is_inventory && m.date > since).forEach(m => { const k = t(m.product_id), i = m.location_dest_usage === 'internal', u = m.location_usage === 'internal'; if (k && i !== u) T[k].mv += i ? m.quantity : -m.quantity; });
+      Object.keys(T).forEach(k => { const x = T[k], want = x.cnt + x.mv, dif = r2(x.odoo - want); if (Math.abs(dif) >= 1) add('STK_COUNT', c, k, { sev: Math.abs(dif) >= 8 ? 3 : 2, doc: x.n, model: 'product.product', rec: x.p, date: K.at.slice(0, 10), d: 'Odoo ' + x.odoo + '. Counted ' + x.cnt + (x.mv ? ', then ' + (x.mv > 0 ? '+' : '') + x.mv + ' moved' : '') + ', so it should be ' + want + '. Difference ' + (dif > 0 ? '+' : '') + dif + '.' }); });
+      if (lost.length) add('STK_COUNT', c, 'lost', { sev: 2, doc: lost.length + ' counted items', d: sum(lost, r => r.qty) + ' counted pieces have a name that has no stock in Odoo: ' + lost.slice(0, 6).map(r => r.qty + ' x ' + r.name).join('; ') + (lost.length > 6 ? '; ...' : '') }); });
+  }
+  const K = {}, has = (code, m, r) => F.some(f => f.code === code && f.model === m && f.rec === r), soOf = D.pick.reduce((o_, p) => { o_[p.id] = p; return o_; }, {});
+  return F.filter(f => { if (K[f.key]) return false; K[f.key] = 1;
+    if ((f.code === 'DEL_LATE' || f.code === 'DEL_WAIT') && soOf[f.rec] && soOf[f.rec].sale_id) { const x = F.filter(g => g.code === 'SO_NODEL' && g.rec === id(soOf[f.rec].sale_id))[0]; if (x) { if (f.code === 'DEL_WAIT') x.detail += '. The delivery ' + f.doc + ' waits for stock.'; return false; } }
+    if (f.code === 'SO_DUP') { const s = SO[f.rec]; if (OUT.some(m => m.invoice_origin === s.name && co(m) === f.co && has('INV_DUP', 'account.move', m.id))) return false; }
+    if (f.code === 'ICO_MISS' && has('BILL_DUP', 'account.move', f.rec)) return false;
+    return true; });
+}
+/* the numbers of a week, for the Sunday report */
+function audWeek_(D, a, b) {
+  const R = {}, d = s => s ? (String(s).length > 10 ? new Date(Date.parse(String(s).replace(' ', 'T') + 'Z') + 144e5).toISOString().slice(0, 10) : s) : '', inn = s => d(s) >= a && d(s) <= b, s_ = (L, f) => Math.round(L.reduce((x, y) => x + (y[f] || 0), 0) * 100) / 100;
+  [1, 2].forEach(c => { const m = D.mv.filter(x => x.company_id[0] === c && x.state === 'posted' && inn(x.invoice_date)), g = t => m.filter(x => x.move_type === t), so = D.so.filter(x => x.company_id && x.company_id[0] === c && x.state === 'sale' && inn(x.date_order)), p = D.pay.filter(x => x.company_id[0] === c && x.state !== 'draft' && x.payment_type === 'inbound' && inn(x.date)); R[c] = { orders: so.length, invoices: g('out_invoice').length, sales: s_(g('out_invoice'), 'amount_untaxed'), credit: s_(g('out_refund'), 'amount_untaxed'), bills: s_(g('in_invoice'), 'amount_untaxed'), received: s_(p, 'amount') }; });
+  return R;
+}
+/* AUDITOR: Google side */
+function audRead_(spec) {
+  const P = PropertiesService.getScriptProperties(), key = P.getProperty('KEY'), u = P.getProperty('URL'); if (!key || !okUrl_(u)) throw new Error('Not connected. Use the menu Odoo > 1. Connect to Odoo.');
+  const N = Object.keys(spec), MAX = 20000, D = {}, bad = {};
+  const Q = N.map(n => ({ url: u + '/json/2/' + spec[n][0] + '/' + (spec[n][3] || 'search_read'), method: 'post', contentType: 'application/json', headers: { Authorization: 'bearer ' + key }, muteHttpExceptions: true,
+    payload: JSON.stringify(spec[n][3] ? Object.assign({ domain: spec[n][1], context: { allowed_company_ids: spec[n][4] || [1, 2], active_test: false } }, spec[n][2]) : { domain: spec[n][1], fields: spec[n][2], limit: MAX, order: 'id desc', context: { allowed_company_ids: spec[n][4] || [1, 2], active_test: false } }) })), A = []; for (let i = 0; i < Q.length; i += 4) UrlFetchApp.fetchAll(Q.slice(i, i + 4)).forEach(r => A.push(r)); A.forEach((r, i) => {
+    let j = null; try { j = JSON.parse(r.getContentText()); } catch (e) {} if (r.getResponseCode() >= 400 || !Array.isArray(j)) { bad[N[i]] = cut_((j && j.message) || r.getResponseCode(), 160); j = []; } D[N[i]] = j; });
+  return { D: D, bad: bad };
+}
+/* the closed counts of each shop, from the stock count sheet */
+function audCount_() {
+  const o = {}; try { const ss = SpreadsheetApp.openById(STOCK_SHEET), W = ss.getSheetByName('Waves').getDataRange().getDisplayValues().slice(1), S = ss.getSheetByName('Stock Count').getDataRange().getValues().slice(1);
+    Object.keys(AUD_SHOP).forEach(c => { const w = W.filter(r => r[1] === AUD_SHOP[c] && r[2] === 'Closed').map(r => ({ wave: r[0], at: r[6].slice(0, 16), rows: S.filter(x => x[11] === r[0]).map(x => ({ name: String(x[3]), ref: String(x[6]).replace(/^'/, ''), zone: String(x[1]), qty: Number(x[7]) || 0 })) })).filter(x => x.rows.length); if (w.length) o[c] = w; else o[c] = []; });
+  } catch (e) { console.error('count: ' + e.message); } return o;
+}
+const AUD_TAB = ['Key', 'Company', 'Code', 'Level', 'Document', 'Model', 'Record', 'Customer or supplier', 'Amount', 'Date', 'Details', 'Made by', 'First seen', 'Last seen', 'Status', 'Note', 'Marked by', 'Done at'], AUD_RUNS = ['At', 'Kind', 'Seconds', 'Findings', 'New', 'Solved', 'Not read', 'Week'];
+TABS['Audit'] = AUD_TAB; TABS['Audit runs'] = AUD_RUNS;
+function audDay_(n) { return Utilities.formatDate(new Date(Date.now() + (n || 0) * 864e5), 'Asia/Dubai', 'yyyy-MM-dd'); }
+function auditDaily() { audTriggers_(); return audRun_(false); }
+function auditSunday() { audTriggers_(); return audRun_(true); }
+function audTriggers_() {
+  if (ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'auditSunday')) return;
+  [9, 13, 18].forEach(h => ScriptApp.newTrigger('auditDaily').timeBased().inTimezone('Asia/Dubai').everyDays(1).atHour(h).create());
+  ScriptApp.newTrigger('auditSunday').timeBased().inTimezone('Asia/Dubai').onWeekDay(ScriptApp.WeekDay.SUNDAY).atHour(7).create();
+}
+function audRun_(deep) {
+  const P = PropertiesService.getScriptProperties(), t0 = Date.now(), on = Number(P.getProperty('AUD_ON') || 0); if (t0 - on < 6e5) return { s: 'busy' }; P.setProperty('AUD_ON', String(t0));
+  try {
+    const today = audDay_(), from = audDay_(deep ? -400 : -120), S = audSpec_(from), G = { groupby: ['company_id', 'account_id'], aggregates: ['balance:sum'] };
+    S.bal = ['account.move.line', [['parent_state', '=', 'posted']], G, 'formatted_read_group']; S.cos = ['res.company', [], ['name', 'partner_id']];
+    const a = audRead_(S), D = a.D, s2 = audSpec2_(D, deep); s2.c1 = ['product.product', s2.prod[1], ['standard_price'], '', [1]]; s2.c2 = ['product.product', s2.prod[1], ['standard_price'], '', [2]];
+    const b = audRead_(s2), bad = Object.assign(a.bad, b.bad); ['prod', 'part'].forEach(k => D[k] = b.D[k]); const cs = L => L.reduce((m, x) => { m[x.id] = x.standard_price; return m; }, {});
+    if (bad.so || bad.mv || bad.ml || bad.prod || bad.acc) throw new Error('Odoo: could not read ' + Object.keys(bad).join(', ') + '. ' + Object.values(bad)[0]);
+    const F = audRules_(D, { today: today, from: from, deep: deep, companies: D.cos, cost: bad.c1 || bad.c2 ? null : { 1: cs(b.D.c1), 2: cs(b.D.c2) }, count: deep ? audCount_() : {}, balances: D.bal.filter(x => x.company_id && x.account_id).map(x => ({ co: x.company_id[0], acc: x.account_id[0], bal: x['balance:sum'] })) });
+    let week = ''; if (deep) { const wd = new Date(Date.now() + 144e5).getUTCDay(), e = -((wd + 6) % 7) - (wd === 0 ? -6 : 1), end = wd === 0 ? 0 : e; week = JSON.stringify({ a: audDay_(end - 6), b: audDay_(end), now: audWeek_(D, audDay_(end - 6), audDay_(end)), was: audWeek_(D, audDay_(end - 13), audDay_(end - 7)) }); }
+    const n = locked_(() => audSave_(F, deep, from, bad)); locked_(() => { const s = tab_('Audit runs'); s.appendRow([now_(), deep ? 'deep' : 'daily', Math.round((Date.now() - t0) / 1000), F.length, n.fresh, n.solved, Object.keys(bad).map(k => k + ': ' + bad[k]).join('; '), week]); if (s.getLastRow() > 400) s.deleteRow(2); });
+    return { s: 'done', found: F.length };
+  } catch (e) { locked_(() => tab_('Audit runs').appendRow([now_(), deep ? 'deep' : 'daily', Math.round((Date.now() - t0) / 1000), '', '', '', 'STOPPED: ' + cut_(e.message, 300), ''])); throw e; }
+  finally { P.deleteProperty('AUD_ON'); }
+}
+/* New findings are added, known ones keep their first day and note, and what is not found any more is solved.
+   A finding that a manager marked as correct stays hidden, unless its amount grows by more than a quarter. */
+const AUD_SRC = { pdc: /^PDC_/, exp: /^EXP_/, bsl: /^BNK_/, pick: /^(DEL_|REC_)/, sm: /^(DEL_|REC_|RET_|CN_|STK_)/, quant: /^STK_/, pay: /^PAY_/, open: /^(PAY_CREDIT|PAY_DEBIT|INV_LATE)/, bal: /^(ACC_|PDC_SUM|PDC_FUND)/, jr: /^(ACC_DAY|PDC_|JRN_)/, po: /^(PO_|BILL_)/, pol: /^(PO_|SO_LOSS)/, sol: /^SO_|^RET_/, part: /^(CUS_|INV_TRN|BILL_TRN)/ };
+function audSave_(F, deep, from, bad) {
+  const w = AUD_TAB.length, s = tab_('Audit'), old = rows_('Audit', w), m = {}, now = now_(), keep = []; let fresh = 0, solved = 0; F.forEach(f => m[f.key] = f);
+  const row = (f, first, st, note, who, at) => [f.key, f.co, f.code, f.sev, cell_(f.doc), f.model, f.rec, cell_(f.partner), f.amt, f.date, cell_(f.detail.slice(0, 600)), cell_(f.by), first, now, st, note, who, at];
+  old.forEach(r => { const f = m[r[0]]; if (f) { delete m[r[0]]; const ok = r[14] === 'ok' && !(f.amt > Number(r[8]) * 1.25 + 1), again = r[14] === 'solved'; if (ok) { const x = row(f, r[12], 'ok', cell_(r[15]), r[16], r[17]); x[8] = Number(r[8]); keep.push(x); } else { if (again) fresh++; keep.push(row(f, again ? now : r[12], 'open', cell_(r[15]), '', '')); } return; }
+    const rule = AUD_RULES[r[2]], skip = !rule || (rule[4] && !deep) || Object.keys(bad).some(k => AUD_SRC[k] && AUD_SRC[k].test(r[2])) || (r[9] && r[9] < from); r = r.map((x, i) => i === 8 ? Number(x) : i > 3 && i !== 6 ? cell_(x) : x);
+    if (r[14] === 'solved' || (skip && rule)) { if (r[14] !== 'solved' || Date.now() - Date.parse(r[17]) < 30 * 864e5) keep.push(r); return; } if (!rule) return; solved++; r[14] = 'solved'; r[17] = now; keep.push(r); });
+  Object.keys(m).forEach(k => { fresh++; keep.push(row(m[k], now, 'open', '', '', '')); });
+  s.clearContents(); if (s.getMaxRows() < keep.length + 1) s.insertRowsAfter(s.getMaxRows(), keep.length + 1 - s.getMaxRows()); const g = s.getRange(1, 1, keep.length + 1, w); g.setNumberFormat('@'); g.setValues([AUD_TAB].concat(keep.map(r => r.map(x => x == null ? '' : x)))); return { fresh: fresh, solved: solved };
+}
+/* the page: only super admins */
+function audAction_(q, me) {
+  if (me.level !== 'Super admin' || me.apps.indexOf('Odoo') < 0) return { ok: false, error: 'not allowed' };
+  if (q.action === 'auditRun') { audTriggers_(); const r = audRun_(q.deep === true); if (r.s === 'busy') return { ok: false, error: 'audit busy' }; }
+  if (q.action === 'auditMark') { const e = locked_(() => { const i = rows_('Audit', 1).findIndex(r => r[0] === String(q.key)); if (i < 0) return 'gone'; const ok = q.right === true; tab_('Audit').getRange(i + 2, 15, 1, 4).setValues([[ok ? 'ok' : 'open', cell_(cut_(q.note, 200)), ok ? cell_(me.name) : '', ok ? now_() : '']]); return ''; }); if (e) return { ok: false, error: e }; }
+  const R = rows_('Audit runs', AUD_RUNS.length), W = R.filter(r => r[7]).pop();
+  return { ok: true, odoo: PropertiesService.getScriptProperties().getProperty('URL') || '', rules: AUD_RULES, auto: ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'auditSunday'), busy: Date.now() - Number(PropertiesService.getScriptProperties().getProperty('AUD_ON') || 0) < 6e5,
+    runs: R.slice(-12).reverse().map(r => ({ at: r[0], kind: r[1], sec: Number(r[2]), found: r[3], fresh: r[4], solved: r[5], bad: r[6] })), week: W ? Object.assign(JSON.parse(W[7]), { at: W[0] }) : null,
+    list: rows_('Audit', AUD_TAB.length).map(r => ({ key: r[0], co: Number(r[1]), code: r[2], sev: Number(r[3]), doc: r[4], model: r[5], rec: r[6], partner: r[7], amt: Number(r[8]) || 0, date: r[9], d: r[10], by: r[11], first: r[12], st: r[14], note: r[15], who: r[16], done: r[17] })) };
 }
