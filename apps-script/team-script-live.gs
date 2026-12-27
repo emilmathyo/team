@@ -31,7 +31,7 @@ const TABS = {
   'Requests': ['Id', 'Sent at', 'Sent by', 'Kind', 'Name', 'Details', 'Photo', 'Status', 'Result', 'Done at'],
   'Photos': ['Id', 'At', 'By', '1', '2', '3', '4', '5', '6', '7', '8'], 'Log': ['At', 'Who', 'What', 'Details'],
   'Feedback': ['Id', 'Sent at', 'Sent by', 'Text', 'Photo', 'Status', 'Reply', 'Also reported by', 'Updated at', 'Ticket'], 'Answers': ['Question', 'Answer'],
-  'Attendance': ['Id', 'At', 'Day', 'Time', 'Name', 'In or out', 'Shop', 'Metres from shop', 'Status', 'Reason', 'Decided by'], // Status: empty = pressed at the shop, wait > ok or no = asked for by hand
+  'Attendance': ['Id', 'At', 'Day', 'Time', 'Name', 'In or out', 'Shop', 'Metres from shop', 'Status', 'Reason', 'Decided by', 'Odoo employee'], // Status: empty = pressed at the shop, wait > ok or no = asked for by hand
   'Checks': ['Id', 'At', 'Prompt', 'Photo', 'Answer', 'Status'] // Status: wait > answered (by the Claude page) > done
 };
 
@@ -584,18 +584,20 @@ function attDay_(R, day, now) { // one person, one day
   const today = day === dxb_(now).slice(0, 10); o.open = !!from && today; o.forgot = !!from && !today; if (o.open) o.min += Math.round((now - from) / 6e4);
   o.late = !!o.in && new Date(day + 'T00:00:00Z').getUTCDay() !== 0 && o.in > ATT_LATE[o.shop]; return o;
 }
+/* Users tab, column J "Odoo employee": the exact name in Odoo Employees. Names stay in the sheet, never in GitHub. */
+function attFull_() { const s = usersTab_(), l = s.getLastRow(), o = {}; if (l > 1 && s.getMaxColumns() > 9) s.getRange(2, 1, l - 1, 10).getDisplayValues().forEach(r => { if (r[0].trim()) o[r[0].trim()] = r[9].trim(); }); return o; }
 function attState_(q, me) {
   const now = Date.now(), today = dxb_(now).slice(0, 10), R = attRows_(), mine = R.filter(r => r.who === me.name), days = mine.map(r => r.day).filter((d, i, a) => a.indexOf(d) === i && d >= dxb_(now - 12096e5).slice(0, 10)).sort().reverse(), req = r => ({ id: r.id, who: r.who, day: r.day, t: r.t, kind: r.kind, shop: r.shop, why: r.why });
   const o = { ok: true, today: attDay_(mine, today, now), day: today, days: days.map(d => attDay_(mine, d, now)).filter(d => d.in || d.out), wait: mine.filter(r => r.st === 'wait').map(req) };
   if (me.level === 'Super admin') {
-    const day = /^\d{4}-\d\d-\d\d$/.test(q.day || '') && q.day < today ? q.day : today, P = people_().filter(x => x.on && x.level && x.pin).map(x => ({ name: x.name, shop: x.shops[0] || '' }));
+    const day = /^\d{4}-\d\d-\d\d$/.test(q.day || '') && q.day < today ? q.day : today, full = attFull_(), P = people_().filter(x => x.on && x.level && x.pin).map(x => ({ name: x.name, shop: x.shops[0] || '' }));
     R.forEach(r => { if (r.day === day && !P.some(p => p.name === r.who)) P.push({ name: r.who, shop: r.shop }); });
-    o.team = { day: day, people: P.map(p => Object.assign(attDay_(R.filter(r => r.who === p.name), day, now), { name: p.name, home: p.shop })), wait: R.filter(r => r.st === 'wait').map(req) };
+    o.team = { day: day, people: P.map(p => Object.assign(attDay_(R.filter(r => r.who === p.name), day, now), { name: p.name, full: full[p.name] || '', home: p.shop })), wait: R.filter(r => r.st === 'wait').map(req) };
   }
   return o;
 }
 function attAction_(q, me) {
-  const no = (e, m) => ({ ok: false, error: e, msg: m || '' }), add = (ms, kind, shop, m, st, why) => { const d = dxb_(ms); tab_('Attendance').appendRow([Utilities.getUuid(), new Date(ms).toISOString(), "'" + d.slice(0, 10), "'" + d.slice(11, 16), cell_(me.name), kind, shop, m, st, why, '']); };
+  const no = (e, m) => ({ ok: false, error: e, msg: m || '' }), add = (ms, kind, shop, m, st, why) => { const d = dxb_(ms); tab_('Attendance').appendRow([Utilities.getUuid(), new Date(ms).toISOString(), "'" + d.slice(0, 10), "'" + d.slice(11, 16), cell_(me.name), kind, shop, m, st, why, '', cell_(attFull_()[me.name] || '')]); };
   if (q.action === 'att') return attState_(q, me);
   const kind = q.kind === 'Out' ? 'Out' : 'In';
   if (q.action === 'attMark') {
