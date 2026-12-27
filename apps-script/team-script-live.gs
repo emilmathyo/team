@@ -40,6 +40,7 @@ function onOpen() {
     .addItem('1. Connect to Odoo', 'connect')
     .addItem('2. Test the connection', 'testConnection')
     .addItem('3. Set PINs for a super admin', 'adminPins')
+    .addItem('4. Connect the check', 'connectCheck')
     .addItem('Refresh the tyre and car lists', 'syncLists')
     .addItem('Disconnect', 'disconnect').addToUi();
 }
@@ -65,6 +66,23 @@ function connect() {
 }
 const okUrl_ = u => ENV === 'live' ? u === LIVE : /^https:\/\/[a-z0-9-]+\.dev\.odoo\.com$/.test(String(u));
 function disconnect() { removeTriggers_(); const P = PropertiesService.getScriptProperties(); ['URL', 'KEY'].forEach(k => P.deleteProperty(k)); status_('Not connected', 'Disconnected.'); }
+/* The Check button on the dashboard starts Emil's Claude task "Team page check". Its address and token stay in the private properties. */
+const FIRE = /^https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/trig_[A-Za-z0-9]+\/fire$/;
+function connectCheck() {
+  const ui = SpreadsheetApp.getUi(), P = PropertiesService.getScriptProperties(), ask = (t, m) => { const x = ui.prompt(t, m, ui.ButtonSet.OK_CANCEL); return x.getSelectedButton() === ui.Button.OK ? x.getResponseText().trim() : ''; };
+  const u = ask('1 of 2: Fire URL', 'Claude > the task "Team page check" > Edit > Trigger > API. Copy the Fire URL.'); if (!u) return;
+  if (!FIRE.test(u)) return ui.alert('This is not a Fire URL. It starts with https://api.anthropic.com/ and ends in /fire.');
+  const k = ask('2 of 2: Token', 'In the same place: Generate token, copy it, paste it here.'); if (!k) return;
+  P.setProperty('FIRE_URL', u); P.setProperty('FIRE_KEY', k); ui.alert('Saved. The Check button on the dashboard works now.');
+}
+function check_(me) {
+  const P = PropertiesService.getScriptProperties(), u = P.getProperty('FIRE_URL') || '', k = P.getProperty('FIRE_KEY'), s = state_(me);
+  if (!s.checker) return { ok: false, error: 'not allowed' }; if (!k || !FIRE.test(u)) return { ok: false, error: 'no check' };
+  if (!s.wait || s.run) return Object.assign({ ok: true }, s);
+  const c = UrlFetchApp.fetch(u, { method: 'post', contentType: 'application/json', headers: { Authorization: 'Bearer ' + k, 'anthropic-version': '2023-06-01', 'anthropic-beta': 'experimental-cc-routine-2026-04-01' }, payload: '{}', muteHttpExceptions: true }).getResponseCode();
+  if (c !== 200) { console.error('check: ' + c); return { ok: false, error: c === 429 ? 'check limit' : c === 401 || c === 403 || c === 404 ? 'check key' : 'check down' }; }
+  P.setProperty('RUN', now_()); return Object.assign({ ok: true }, state_(me));
+}
 /* Emil and Geema: sets the 4-digit login PIN and the 6-digit admin code. The admin code is only kept scrambled. */
 function adminPins() {
   const ui = SpreadsheetApp.getUi(), ask = (t, m) => { const x = ui.prompt(t, m, ui.ButtonSet.OK_CANCEL); return x.getSelectedButton() === ui.Button.OK ? x.getResponseText().trim() : null; };
@@ -283,7 +301,7 @@ function car_(d, me, boss) {
   const close = mine.filter(x => sq_(x.name).length > 1 && (sq_(md).indexOf(sq_(x.name)) >= 0 || sq_(x.name).indexOf(sq_(md)) >= 0));
   if (close.length && !d.diff) return say('similar', { name: name, list: close.slice(0, 8).map(x => ({ name: nm(x), id: x.id })) });
   if (!boss) {
-    if (!br) return say('check', { name: name, msg: 'The make ' + mk + ' is new.' });
+    if (!br && !d.real) return say('check', { name: name, msg: 'The make ' + mk + ' is new.' }); // a new make is added when the check says that the vehicle is real
     if (!quota_('add_' + sq_(me.name), ADDS_A_DAY)) return say('check', { name: name, msg: 'More than ' + ADDS_A_DAY + ' were added today.' });
   }
   const bid = br ? br.id : odoo_('fleet.vehicle.model.brand', 'create', { vals_list: [{ name: mk }] })[0];
@@ -462,6 +480,8 @@ function handle_(q) {
   if (q.action === 'lists') return { ok: true, T: rows_('Odoo tyres', 2).filter(r => !bad_(r[0], r[1])), V: rows_('Odoo vehicles', 2) };
   if (q.action === 'ask') return locked_(() => ask_(q, me));
   if (q.action === 'pick') return locked_(() => pick_(q, me));
+  if (q.action === 'seen') { P.setProperty('seen_' + me.name, now_()); return Object.assign({ ok: true }, state_(me)); }
+  if (q.action === 'check') return locked_(() => check_(me));
   if (q.action === 'finish') return locked_(() => Object.assign(finish_(), state_(me)));
   if (q.action === 'feedback') return feedback_(q, me);
   if (q.action === 'me too') return locked_(() => {
@@ -507,7 +527,7 @@ function bossAction_(q, me) {
       return Object.assign({ ok: true, v: v }, state_(me));
     }
     if (q.action === 'answer') {
-      const n = row('Feedback', q.id), st = ['New', 'With the Odoo team', 'Fixed', 'Closed'].indexOf(q.status) >= 0 ? q.status : ''; if (!n || !st) return { ok: false, error: 'gone' };
+      const n = row('Feedback', q.id), st = ['New', 'In process', 'Fixed'].indexOf(q.status) >= 0 ? q.status : ''; if (!n || !st) return { ok: false, error: 'gone' };
       const reply = cut_(q.reply, 600); tab_('Feedback').getRange(n, 6, 1, 2).setValues([[st, cell_(reply)]]); tab_('Feedback').getRange(n, 9).setValue(now_());
       if (q.teach === true && reply) tab_('Answers').appendRow([cell_(cut_(tab_('Feedback').getRange(n, 4).getValue(), 300)), cell_(reply)]);
       log_(me.name, 'Feedback: ' + st, reply); return Object.assign({ ok: true }, state_(me));
@@ -521,11 +541,12 @@ function state_(u) {
   const url = PropertiesService.getScriptProperties().getProperty('URL') || '', S = tab_('Setup').getRange(1, 1, 5, 2).getValues();
   const W = tab_('Checks'), wl = W.getLastRow(), C = wl < 2 ? [] : W.getRange(2, 6, wl - 1, 1).getValues().map(r => r[0]);
   o.wait = C.filter(x => x === 'wait').length; o.answered = C.filter(x => x === 'answered').length; o.checker = u.name === CHECKER;
+  const PP = PropertiesService.getScriptProperties(), ran = PP.getProperty('RUN') || ''; o.auto = !!PP.getProperty('FIRE_KEY'); o.ran = ran; o.run = o.wait > 0 && Date.now() - Date.parse(ran) < 6e5; o.seen = PP.getProperty('seen_' + u.name) || '';
   o.ready = S[0][1] === 'Ready'; o.ver = S[4][1] instanceof Date ? S[4][1].toISOString() : String(S[4][1] || ''); o.odoo = url; o.test = ENV !== 'live';
   const R = rows_('Requests', 10).filter(r => r[0] && (o.boss || r[2] === u.name)), open = R.filter(r => !r[7] || OPEN[r[7]]), shut = R.filter(r => r[7] && !OPEN[r[7]]).slice(-100);
   o.items = open.concat(shut).map(r => { let d = {}; try { d = JSON.parse(r[5]); } catch (e) {} const x = { id: r[0], at: r[1], by: r[2], kind: r[3], name: r[4], st: r[7], res: r[8], done: r[9], why: d.why || '', auto: !!d.auto, oid: d.oid || '' }; if (r[7] === 'pick') { x.cards = d.cards || []; x.typed = d.typed || ''; } if (o.boss) { x.old = d.old || []; x.typed = d.typed || ''; x.hosts = d.hosts || []; x.photo = r[6]; if (!r[7]) x.d = d; } return x; }).sort((a, b) => a.at < b.at ? 1 : -1);
   const N = rows_('Feedback', 10).filter(r => r[0] && (o.boss || r[2] === u.name || r[7].split(', ').indexOf(u.name) >= 0)), busy = r => r[5] !== 'Fixed' && r[5] !== 'Closed';
-  o.notes = N.filter(busy).concat(N.filter(r => !busy(r)).slice(-60)).map(r => ({ id: r[0], no: Number(r[9]) || 0, at: r[1], by: r[2], text: r[3], photo: o.boss ? r[4] : '', st: r[5], reply: r[6], also: r[7] })).sort((a, b) => a.at < b.at ? 1 : -1);
+  o.notes = N.filter(busy).concat(N.filter(r => !busy(r)).slice(-60)).map(r => ({ id: r[0], no: Number(r[9]) || 0, at: r[1], by: r[2], text: r[3], photo: o.boss ? r[4] : '', st: r[5], reply: r[6], also: r[7], up: r[8] })).sort((a, b) => a.at < b.at ? 1 : -1);
   return o;
 }
 
