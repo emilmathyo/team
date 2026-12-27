@@ -26,7 +26,7 @@ async function networkFirst(req) {
   const cache = await caches.open(CACHE);
   try {
     const res = await Promise.race([
-      fetch(req),
+      fetch(req, { cache: 'no-cache' }), // always ask for the newest page, not the copy the browser keeps for 10 minutes
       new Promise((_, no) => setTimeout(() => no(new Error('slow')), 4000))
     ]);
     if (res.ok) cache.put(req, res.clone());
