@@ -15,7 +15,7 @@ const CSS = `
 #gd button:focus-visible{outline:3px solid #ffb020;outline-offset:2px}
 #gd .s{width:264px;margin-top:22px;display:grid;gap:8px;font-size:14px}#gd .c{background:#242424;border:1px solid #3d3d3d;border-radius:12px;padding:10px 12px;display:flex;align-items:center;gap:10px}#gd .c span{flex:1}#gd .c small{display:block;color:#a8a8a8;font-size:12px}
 #gd .b{background:#fff;color:#000;border-radius:12px;min-height:52px;display:grid;place-items:center;font-weight:700;font-size:17px;animation:gdp 2s infinite}#gd .pl{border-radius:7px;padding:2px 9px;font-weight:700;font-size:12px;color:#fff;background:#0b6248}#gd .pl.r{background:#c62828}#gd .pl.w{background:#ffb020;color:#000}
-#gd .ap{width:300px;grid-template-columns:1fr 1fr;margin-top:44px}#gd .ap .c{display:grid;justify-items:center;text-align:center;gap:0;padding:5px 4px;line-height:1.25}#gd .c>svg{width:28px;height:28px;flex:none}#gd .big{width:118px;height:118px;margin-top:14px}#gd .roll{animation:gdr 7s linear infinite}
+#gd .ap{width:300px;grid-template-columns:1fr 1fr;margin-top:44px}#gd .ap .c{display:grid;justify-items:center;text-align:center;gap:0;padding:5px 4px;line-height:1.25}#gd .st{padding:7px 12px}#gd .st i{font:700 13px Inter,sans-serif;color:#ffb020;width:10px}#gd .c.st>svg{width:24px;height:24px}#gd .sy{flex:none;width:24px;text-align:center;font-size:17px;line-height:24px}#gd .c>svg{width:28px;height:28px;flex:none}#gd .big{width:118px;height:118px;margin-top:14px}#gd .roll{animation:gdr 7s linear infinite}
 #gd .in{animation:gdi .4s backwards}#gd .in:nth-child(2){animation-delay:.18s}#gd .in:nth-child(3){animation-delay:.36s}#gd .in:nth-child(4){animation-delay:.54s}
 #gd .ty{display:inline-block;overflow:hidden;white-space:nowrap;vertical-align:bottom;border-right:2px solid #ffb020;animation:gdt 2.4s steps(21) both}#gd .ds{display:flex;gap:16px;justify-content:center;margin-top:6px}#gd .ds i{width:18px;height:18px;border-radius:50%;border:2px solid #fff;animation:gdd .1s forwards}#gd .ds i:nth-child(1){animation-delay:.4s}#gd .ds i:nth-child(2){animation-delay:.7s}#gd .ds i:nth-child(3){animation-delay:1s}#gd .ds i:nth-child(4){animation-delay:1.3s}
 #gd .ring{animation:gdg 2.2s ease-out infinite;transform-origin:60px 60px}
@@ -32,13 +32,31 @@ const ICON = {
 const card = (l, r = '') => `<div class="c in"><span>${l}</span>${r}</div>`, scene = (...x) => `<div class="s">${x.join('')}</div>`, pl = (t, c = '') => `<em class="pl ${c}" style="font-style:normal">${t}</em>`;
 const phone = /iPhone|Android.*Mobile/.test(navigator.userAgent), icon = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 
+/* The icon on the phone: only the steps of the phone and browser in the hand. One button where the browser allows it (Android). */
+const UA = navigator.userAgent, IOS = /iPhone/.test(UA); let ask = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); ask = e; if (box && box.redo) box.redo(); });
+addEventListener('appinstalled', () => { ask = null; });
+const SH = '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2"/></svg>', PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8v8M8 12h8"/></svg>', sy = x => `<b class="sy">${x}</b>`;
+function how() { // [browser, [icon, words] ...]
+  if (/FBAN|FBAV|Instagram|; wv\)/.test(UA) || IOS && !/Safari\//.test(UA)) return ['', [sy(IOS ? '•••' : '⋮'), 'Open the menu'], [sy('↗'), IOS ? 'Open in Safari' : 'Open in Chrome']];
+  if (IOS && /CriOS/.test(UA)) return ['Chrome', [SH, 'Share, next to the address'], [PLUS, 'Add to Home Screen'], [sy('✓'), 'Add']];
+  if (IOS && /FxiOS|EdgiOS|OPT\//.test(UA)) return ['your browser', [SH, 'Share'], [PLUS, 'Add to Home Screen'], [sy('✓'), 'Add']];
+  if (IOS) return ['Safari', ...(Number((UA.match(/Version\/(\d+)/) || [])[1]) >= 26 ? [[sy('•••'), 'Next to the address']] : []), [SH, 'Share'], [PLUS, 'Add to Home Screen']];
+  if (/SamsungBrowser/.test(UA)) return ['Samsung Internet', [sy('☰'), 'Menu, at the bottom'], [sy('+'), 'Add page to'], [PLUS, 'Home screen']];
+  return [/Firefox/.test(UA) ? 'Firefox' : /EdgA|OPR/.test(UA) ? 'your browser' : 'Chrome', [sy('⋮'), 'Menu, next to the address'], [PLUS, 'Add to Home screen'], [sy('✓'), 'Install or Add']];
+}
+const addIcon = () => { let was = false; try { was = !!localStorage.getItem('tm_dev'); } catch (e) {} const [w, ...L] = how();
+  const after = !w ? 'Then you can add it to your phone from there.' : IOS ? was ? 'You already used check in here. After this, ask for a <b>phone reset</b>.' : 'Do it <b>before</b> your first check in. Then always open the page from the new icon.' : 'Then open the page from the new icon, like an app.';
+  return ask ? [scene('<button class="b" data-g="i" style="border:0;width:100%;color:#000">Add to Home screen</button>'), 'Put this page on your phone', 'Press the white button, then <b>Install</b>. ' + after]
+    : [scene(...L.map(([i, t], k) => `<div class="c in st"><i>${k + 1}</i>${i}<span>${t}</span></div>`)), w ? 'Put this page on your phone' : 'Open it in your browser', (w ? `In ${w}, press these ${L.length === 2 ? 'two' : 'three'} buttons. ` : 'You opened this page inside another app. ') + after]; };
+
 /* each step: [picture, title, text]. A step that is false is left out. */
 const G = {
   home: c => ['Welcome', [
     [TYRE, 'Welcome, ' + c.name, 'This is the mathyo tyres team page. Learn how to use it in <b>1 minute</b>.'],
     [`<div class="s ap">${[['Attendance', 'Check in and out'], ['Stock count', 'Count the tyres'], ['Odoo', 'Tyres, cars, issues'], ['Settings', 'Change your PIN']].filter(a => c.apps.includes(a[0])).map(a => `<div class="c in"><svg viewBox="0 0 42 42" fill="none" stroke-linecap="round" aria-hidden="true">${ICON[a[0]]}</svg><b>${a[0]}</b><small>${a[1]}</small></div>`).join('')}</div>`, 'These are your apps', 'Press an app to open it. Press <b>Home</b> at the top to come back.'],
     [`<div style="display:grid;justify-items:center;gap:14px">${svg('<rect x="24" y="52" width="72" height="54" rx="12" fill="#ffb020"/><path d="M40 52V38a20 20 0 0 1 40 0v14" stroke="#fff" stroke-width="8"/><path d="M60 72v14" stroke="#1b1b1b" stroke-width="8"/>')}<div class="ds"><i></i><i></i><i></i><i></i></div></div>`, 'Keep your PIN secret', 'Do not give your PIN to anyone. Everything you do is saved with your name. On a shop iPad, press <b>Log out</b> when you finish.'],
-    phone && !icon && [PHONE('<rect x="43" y="34" width="34" height="34" rx="9" fill="#ffb020"/><path d="M60 43v16M52 51h16" stroke="#1b1b1b" stroke-width="5"/>'), 'Put this page on your phone', (/iPhone/.test(navigator.userAgent) ? 'In Safari, press <b>Share</b>, then <b>Add to Home Screen</b>.' : 'In Chrome, press <b>⋮</b>, then <b>Add to Home screen</b>.') + ' Do it before your first check in. After that, always open the page from the new icon.'],
+    phone && !icon && addIcon,
     [svg('<circle cx="60" cy="60" r="46" fill="#0b6248"/><path d="m40 61 14 14 27-30" stroke="#fff" stroke-width="9"/>'), 'You are ready', 'Each app has its own short guide. You see it when you open the app. To see a guide again, open <b>Settings</b>.']]],
   att: c => ['Attendance', [
     [scene('<div class="b">Check in</div>', card('<b>You are checked in</b><small>08:02 – now</small>', pl('In'))), 'Check in when you arrive', 'Press <b>Check in</b> when you start work. Press <b>Check out</b> when you go home. Do it every day.'],
@@ -54,6 +72,7 @@ const G = {
     [scene(card('235/35R19 …', pl('In Odoo')), card('Not in Odoo', pl('Pending', 'r')), card('Which one is it?', '?')), 'The page checks it for you', 'If it is in Odoo, you see the exact name. If not, it is checked first and then added. Sometimes the page asks you <b>Which one is it?</b> Choose the right one.'],
     [scene(card('Issue #12', pl('Open', 'r')), card('Issue #12', pl('In process', 'w')), card('Issue #12', pl('Fixed'))), 'Something wrong in Odoo?', 'Open <b>Report an issue</b>. Write it in any language and add a photo. You can follow your issue until it is fixed.'],
     c.fix && [scene(card('<b>1.</b> Read what is wrong'), card('<b>2.</b> Fix it in Odoo'), card('<b>3.</b> Done, check it', '✓')), c.fix === 'To fix' ? 'Things to fix' : 'The Auditor', `Open <b>${c.fix}</b>. It shows mistakes in Odoo and how to fix them. When you finish, press <b>Done, check it</b>.`]]],
+  icon: () => ['On your phone', [addIcon]],
   users: c => ['Users', [
     [scene(card('<b>Super admin</b>', 'Everything'), card('<b>Administrator</b>', 'Odoo dashboard'), card('<b>Team</b>', 'Own work')), 'Everyone in one list', 'People are in groups by level. New people are at the end, under <b>No rights yet</b>. They cannot log in.'],
     [scene(card('Can log in', '✓'), '<div class="b" style="min-height:42px">Save</div>', '<div class="c in"><span>New PIN</span><b style="letter-spacing:3px">● ● ● ●</b></div>'), 'Let someone log in', 'Press <b>Change</b>, tick <b>Can log in</b> and save. You see the new PIN <b>one time</b>. Give it only to that person.'],
@@ -78,14 +97,14 @@ function show(id, c, end) {
   close(); if (!document.getElementById('gdc')) { const s = document.createElement('style'); s.id = 'gdc'; s.textContent = CSS; document.head.append(s); }
   const [t, all] = G[id]({ ...c, name: esc(c.name) }), L = all.filter(Boolean); let i = 0, x0 = null; back = document.activeElement;
   const done = () => { const a = read(); (a[c.name] = a[c.name] || {})[id] = 1; try { localStorage.setItem(KEY, JSON.stringify(a)); } catch (e) {} close(); if (end) end(); };
-  const step = n => { if (n >= L.length) return done(); if (n < 0) return; i = n; const [p, h, b] = L[i], last = i === L.length - 1;
-    box.innerHTML = `<div class="gb" role="dialog" aria-modal="true" aria-labelledby="gdh"><div class="ga"><span class="gk">${t}</span>${last ? '' : '<button class="gx" data-g="x">Skip</button>'}${p}</div><div class="gt"><h2 id="gdh" tabindex="-1">${h}</h2><p>${b}</p></div><div class="gn"><span class="gp" role="img" aria-label="Step ${i + 1} of ${L.length}">${L.map((_, k) => `<i class="${k === i ? 'on' : ''}"></i>`).join('')}</span>${i ? '<button data-g="b">Back</button>' : ''}<button class="go" data-g="n">${last ? 'Start' : 'Next'}</button></div></div>`;
+  const step = n => { if (n >= L.length) return done(); if (n < 0) return; i = n; const [p, h, b] = typeof L[i] === 'function' ? L[i]() : L[i], last = i === L.length - 1;
+    box.innerHTML = `<div class="gb" role="dialog" aria-modal="true" aria-labelledby="gdh"><div class="ga"><span class="gk">${t}</span>${last ? '' : '<button class="gx" data-g="x">Skip</button>'}${p}</div><div class="gt"><h2 id="gdh" tabindex="-1">${h}</h2><p>${b}</p></div><div class="gn"><span class="gp" role="img" aria-label="Step ${i + 1} of ${L.length}">${L.map((_, k) => `<i class="${k === i ? 'on' : ''}"></i>`).join('')}</span>${i ? '<button data-g="b">Back</button>' : ''}<button class="go" data-g="n">${last ? id === 'icon' ? 'Done' : 'Start' : 'Next'}</button></div></div>`;
     box.querySelector('h2').focus({ preventScroll: true }); };
   box = document.createElement('div'); box.id = 'gd'; document.body.append(box);
-  box.onclick = e => { const g = e.target.closest('button')?.dataset.g; if (g === 'x') done(); if (g === 'n') step(i + 1); if (g === 'b') step(i - 1); };
+  box.onclick = e => { const g = e.target.closest('button')?.dataset.g; if (g === 'i' && ask) { const a = ask; ask = null; a.prompt(); a.userChoice.then(r => { if (box) step(r.outcome === 'accepted' ? i + 1 : i); }); } if (g === 'x') done(); if (g === 'n') step(i + 1); if (g === 'b') step(i - 1); };
   box.ontouchstart = e => { x0 = e.touches[0].clientX; }; box.ontouchend = e => { if (x0 === null) return; const d = e.changedTouches[0].clientX - x0; x0 = null; if (d < -60 && i < L.length - 1) step(i + 1); if (d > 60) step(i - 1); };
   keys = e => { if (e.key === 'Escape') done(); else if (e.key === 'ArrowRight') step(i + 1); else if (e.key === 'ArrowLeft') step(i - 1); else if (e.key === 'Tab') { const B = [...box.querySelectorAll('button')], k = B.indexOf(document.activeElement); B[(k + (e.shiftKey ? -1 : 1) + B.length) % B.length].focus(); } else { if (/^\d$/.test(e.key)) e.stopPropagation(); return; } e.preventDefault(); e.stopPropagation(); };
-  addEventListener('keydown', keys, true); step(0);
+  box.redo = () => { if (L[i] === addIcon) step(i); }; addEventListener('keydown', keys, true); step(0);
 }
-window.Guide = { show, close, first: (id, c) => { if (!box && !(read()[c.name] || {})[id]) show(id, c); } };
+window.Guide = { canAdd: phone && !icon, show, close, first: (id, c) => { if (!box && !(read()[c.name] || {})[id]) show(id, c); } };
 })();
