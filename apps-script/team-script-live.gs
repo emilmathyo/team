@@ -588,13 +588,22 @@ function attDay_(R, day, now) { // one person, one day
 function attFull_() { const s = usersTab_(), l = s.getLastRow(), o = {}; if (l > 1 && s.getMaxColumns() > 9) s.getRange(2, 1, l - 1, 10).getDisplayValues().forEach(r => { if (r[0].trim()) o[r[0].trim()] = r[9].trim(); }); return o; }
 function attState_(q, me) {
   const now = Date.now(), today = dxb_(now).slice(0, 10), R = attRows_(), mine = R.filter(r => r.who === me.name), days = mine.map(r => r.day).filter((d, i, a) => a.indexOf(d) === i && d >= dxb_(now - 12096e5).slice(0, 10)).sort().reverse(), req = r => ({ id: r.id, who: r.who, day: r.day, t: r.t, kind: r.kind, shop: r.shop, why: r.why });
-  const o = { ok: true, today: attDay_(mine, today, now), day: today, days: days.map(d => attDay_(mine, d, now)).filter(d => d.in || d.out), wait: mine.filter(r => r.st === 'wait').map(req) };
+  const o = { ok: true, linked: !!PropertiesService.getScriptProperties().getProperty(devKey_(me.name)), today: attDay_(mine, today, now), day: today, days: days.map(d => attDay_(mine, d, now)).filter(d => d.in || d.out), wait: mine.filter(r => r.st === 'wait').map(req) };
   if (me.level === 'Super admin') {
     const day = /^\d{4}-\d\d-\d\d$/.test(q.day || '') && q.day < today ? q.day : today, full = attFull_(), P = people_().filter(x => x.on && x.level && x.pin).map(x => ({ name: x.name, shop: x.shops[0] || '' }));
     R.forEach(r => { if (r.day === day && !P.some(p => p.name === r.who)) P.push({ name: r.who, shop: r.shop }); });
     o.team = { day: day, people: P.map(p => Object.assign(attDay_(R.filter(r => r.who === p.name), day, now), { name: p.name, full: full[p.name] || '', home: p.shop })), wait: R.filter(r => r.st === 'wait').map(req) };
   }
   return o;
+}
+/* One phone per person and one person per phone. The first check in links them. A super admin resets it in Users. */
+const devKey_ = n => 'dev_' + sq_(n);
+function attPhone_(me, dev) { // '' = fine
+  const P = PropertiesService.getScriptProperties(), A = P.getProperties(), k = devKey_(me.name);
+  if (!/^[0-9a-f-]{30,40}$/.test(dev)) return 'Refresh the page and try again.';
+  if (A[k] && A[k] !== dev) return 'This is not your phone for check in. Use your own phone. If you have a new phone, ask for a phone reset.';
+  if (Object.keys(A).some(x => x.indexOf('dev_') === 0 && x !== k && A[x] === dev)) return 'This phone is linked to another person. Use your own phone.';
+  if (!A[k]) { P.setProperty(k, dev); log_(me.name, 'Phone linked', ''); } return '';
 }
 function attAction_(q, me) {
   const no = (e, m) => ({ ok: false, error: e, msg: m || '' }), add = (ms, kind, shop, m, st, why) => { const d = dxb_(ms); tab_('Attendance').appendRow([Utilities.getUuid(), new Date(ms).toISOString(), "'" + d.slice(0, 10), "'" + d.slice(11, 16), cell_(me.name), kind, shop, m, st, why, '', cell_(attFull_()[me.name] || '')]); };
@@ -605,7 +614,7 @@ function attAction_(q, me) {
     const near = SHOPS.map(s => ({ s: s, m: Math.round(dist_(a, b, ATT_AT[s][0], ATT_AT[s][1])) })).sort((x, y) => x.m - y.m)[0], far = near.m < 1000 ? near.m + ' m' : (near.m / 1000).toFixed(1) + ' km';
     if (near.m > ATT_M && near.m - acc <= ATT_M || near.m <= ATT_M && acc > 1000) return no('not exact', 'Your phone is not sure where you are. Turn on Wi-Fi and Precise Location, then try again.');
     if (near.m > ATT_M) return no('far', 'You are not at the shop. You are ' + far + ' from ' + near.s + '.');
-    return locked_(() => { const now = Date.now(), t = attDay_(attRows_().filter(r => r.who === me.name), dxb_(now).slice(0, 10), now); if (t.open === (kind === 'In')) return Object.assign(attState_(q, me), { same: true }); add(now, kind, near.s, near.m, '', ''); SpreadsheetApp.flush(); return attState_(q, me); });
+    return locked_(() => { const bad = attPhone_(me, String(q.dev || '')); if (bad) return no('phone', bad); const now = Date.now(), t = attDay_(attRows_().filter(r => r.who === me.name), dxb_(now).slice(0, 10), now); if (t.open === (kind === 'In')) return Object.assign(attState_(q, me), { same: true }); add(now, kind, near.s, near.m, '', ''); SpreadsheetApp.flush(); return attState_(q, me); });
   }
   if (q.action === 'attAsk') {
     const ms = /^\d{4}-\d\d-\d\d$/.test(q.day || '') && /^\d\d:\d\d$/.test(q.time || '') ? Date.parse(q.day + 'T' + q.time + ':00+04:00') : NaN;
@@ -631,8 +640,9 @@ function userAction_(q, me, s, t) {
     cache.remove(k);
   } else if (!(s.a > Date.now())) return no('locked users');
   s.a = Date.now() + 6e5; P.setProperty('w_' + t, JSON.stringify(s));
-  const all = () => { const full = attFull_(); return people_().filter(x => x.level).map(x => Object.assign(pub_(x), { full: full[x.name] || '', on: x.on, pin: /^\d{4,6}$/.test(x.pin) })); };
+  const all = () => { const full = attFull_(), A = P.getProperties(); return people_().filter(x => x.level).map(x => Object.assign(pub_(x), { full: full[x.name] || '', phone: !!A[devKey_(x.name)], on: x.on, pin: /^\d{4,6}$/.test(x.pin) })); };
   if (q.action === 'userUnlock' || q.action === 'userList') return { ok: true, users: all() };
+  if (q.action === 'userPhone') { const x = people_().filter(y => y.name === String(q.name) && y.level)[0]; if (!x) return no('gone'); P.deleteProperty(devKey_(x.name)); log_(me.name, 'Phone reset', x.name); return { ok: true, users: all() }; }
   if (q.action !== 'userSave') return no('unknown action');
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
@@ -651,6 +661,7 @@ function userAction_(q, me, s, t) {
     if (pin) sh.getRange(row, 2).setNumberFormat('@').setValue(pin);
     sh.getRange(row, 3, 1, 3).setValues([[stock ? (level === 'Manager' && old && split_(sh.getRange(row, 3).getDisplayValue(), SHOPS).join(', ')) || shops.join(', ') : '', on ? 'Yes' : 'No', level === 'Super admin' ? 'Manager' : 'Counter']]); // what the stock app reads
     sh.getRange(row, 7, 1, 3).setValues([[level, apps.join(', '), shops.join(', ')]]);
+    if (old && sq_(old.name) !== sq_(name)) { const v = P.getProperty(devKey_(old.name)); P.deleteProperty(devKey_(old.name)); if (v) P.setProperty(devKey_(name), v); } // a new name keeps the phone
     SpreadsheetApp.flush(); cache.remove('users');
     log_(me.name, old ? 'User changed' : 'User added', name + ' | ' + level + ' | ' + (on ? 'on' : 'off') + ' | ' + shops.join(', ') + ' | ' + apps.join(', ') + (pin ? ' | new PIN' : ''));
     return { ok: true, users: all(), pin: pin };
