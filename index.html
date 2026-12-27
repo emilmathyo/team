@@ -42,8 +42,8 @@ summary{cursor:pointer;display:flex;gap:10px;align-items:center;min-height:32px}
 .apps button{position:relative;display:grid;justify-items:center;align-content:start;gap:8px;border:0;padding:4px;font-weight:500;font-size:14px;line-height:1.25;text-align:center}
 .apps i{width:68px;height:68px;border-radius:16px;display:grid;place-items:center;background:light-dark(#fff,#1c1c1c);box-shadow:0 0 0 1px var(--line),0 2px 6px light-dark(#0001,#0008)}.apps svg{width:42px;height:42px}
 .dot{position:absolute;top:-2px;left:calc(50% + 20px);min-width:22px;background:var(--warn);color:#000;border-radius:11px;padding:0 6px;font-weight:700;font-size:13px;line-height:22px}
-.tabs{display:flex;gap:4px;background:var(--card);border-radius:14px;padding:4px;margin-bottom:18px;flex-wrap:wrap}@media (max-width:600px){.tabs:has(:nth-child(4)) button{flex-basis:45%}}.tabs .pill{margin-left:4px}
-.tabs button{flex:1 0 auto;border:0;border-radius:8px;min-height:44px;padding:2px 12px;font-size:14px;white-space:nowrap}.tabs [aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.tabs{display:flex;gap:1px;background:light-dark(#c4c4c4,#4a4a4a);border:1px solid light-dark(#c4c4c4,#4a4a4a);border-radius:14px;overflow:hidden;margin-bottom:18px;flex-wrap:wrap}@media (max-width:600px){.tabs:has(:nth-child(4)) button{flex-basis:45%}}.tabs .pill{margin-left:4px}
+.tabs button{flex:1 0 auto;border:0;border-radius:0;background:var(--card);min-height:44px;padding:2px 12px;font-size:14px;white-space:nowrap}.tabs button:focus-visible{outline-offset:-3px}.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .seg button{min-height:44px;padding:2px 12px;font-size:14px}.seg [aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .cam{flex:none;display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;border:1px solid var(--line);border-radius:10px;padding:6px 14px;font-weight:600;font-size:15px;cursor:pointer;position:relative}
 .cam input{position:absolute;inset:0;opacity:0;min-height:0;padding:0;cursor:pointer}.cam svg{width:20px;height:20px}.cam:focus-within{outline:3px solid var(--ink);outline-offset:2px}
