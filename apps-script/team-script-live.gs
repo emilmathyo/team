@@ -31,6 +31,7 @@ const TABS = {
   'Requests': ['Id', 'Sent at', 'Sent by', 'Kind', 'Name', 'Details', 'Photo', 'Status', 'Result', 'Done at'],
   'Photos': ['Id', 'At', 'By', '1', '2', '3', '4', '5', '6', '7', '8'], 'Log': ['At', 'Who', 'What', 'Details'],
   'Feedback': ['Id', 'Sent at', 'Sent by', 'Text', 'Photo', 'Status', 'Reply', 'Also reported by', 'Updated at', 'Ticket'], 'Answers': ['Question', 'Answer'],
+  'Attendance': ['Id', 'At', 'Day', 'Time', 'Name', 'In or out', 'Shop', 'Metres from shop', 'Status', 'Reason', 'Decided by'], // Status: empty = pressed at the shop, wait > ok or no = asked for by hand
   'Checks': ['Id', 'At', 'Prompt', 'Photo', 'Answer', 'Status'] // Status: wait > answered (by the Claude page) > done
 };
 
@@ -477,6 +478,7 @@ function handle_(q) {
   if (q.action === 'logout') { P.deleteProperty('w_' + t); return { ok: true }; }
   if (q.action === 'state') return Object.assign({ ok: true }, state_(me));
   if (q.action === 'pinChange') return pinChange_(q, me, s, t);
+  if (String(q.action).indexOf('att') === 0) return attAction_(q, me);
   if (String(q.action).indexOf('user') === 0) return userAction_(q, me, s, t);
   if (me.apps.indexOf('Odoo') < 0) return { ok: false, error: 'not allowed' };
   if (String(q.action).indexOf('audit') === 0) return audAction_(q, me);
@@ -540,7 +542,7 @@ function bossAction_(q, me) {
 }
 /* What the page shows: a manager sees everyone, the team sees its own */
 function state_(u) {
-  const o = { me: pub_(u), boss: isBoss_(u), items: [], notes: [] }; if (u.apps.indexOf('Odoo') < 0) return o;
+  const o = { me: pub_(u), att: true, boss: isBoss_(u), items: [], notes: [] }; if (u.apps.indexOf('Odoo') < 0) return o;
   const url = PropertiesService.getScriptProperties().getProperty('URL') || '', S = tab_('Setup').getRange(1, 1, 5, 2).getValues();
   const W = tab_('Checks'), wl = W.getLastRow(), C = wl < 2 ? [] : W.getRange(2, 6, wl - 1, 1).getValues().map(r => r[0]);
   o.wait = C.filter(x => x === 'wait').length; o.answered = C.filter(x => x === 'answered').length; o.checker = u.name === CHECKER;
@@ -569,6 +571,52 @@ function users_() { // who can log in
   const u = people_().filter(x => x.on && x.level && /^\d{4,6}$/.test(x.pin)); c.put('users', JSON.stringify(u), 60); return u;
 }
 const pub_ = u => ({ name: u.name, level: u.level, shops: u.shops, apps: u.apps });
+
+/* ==== ATTENDANCE ==== everyone with a login. The phone sends its position only when the person presses the button.
+   Only the distance to the shop is kept, never the position. Super admins see the team and decide what was asked for by hand. */
+const ATT_AT = { 'Al Quoz': [25.1143638, 55.2347974], 'DIP': [24.9743509, 55.1864848] }, ATT_M = 150; // Google Maps pins, metres around them
+const ATT_LATE = { 'Al Quoz': '08:15', 'DIP': '08:45' }, ATT_WHY = ['I forgot', 'My location does not work', 'I am at a customer']; // 15 minutes after opening. Sunday is closed
+const dxb_ = ms => new Date(ms + 144e5).toISOString(), dist_ = (a, b, c, d) => { const k = Math.PI / 180, x = Math.sin((c - a) * k / 2), y = Math.sin((d - b) * k / 2); return 12742000 * Math.asin(Math.sqrt(x * x + Math.cos(a * k) * Math.cos(c * k) * y * y)); };
+function attRows_() { return rows_('Attendance', 11).filter(r => r[0]).map(r => ({ id: r[0], ms: Date.parse(r[1]), who: r[4], kind: r[5], shop: r[6], st: r[8], why: r[9] })).filter(r => r.ms).map(r => Object.assign(r, { day: dxb_(r.ms).slice(0, 10), t: dxb_(r.ms).slice(11, 16) })).sort((a, b) => a.ms - b.ms); }
+function attDay_(R, day, now) { // one person, one day
+  const L = R.filter(r => r.day === day && (!r.st || r.st === 'ok')), o = { day: day, in: '', out: '', min: 0, shop: '', open: false, forgot: false, late: false }; let from = 0;
+  L.forEach(r => { if (r.kind === 'In') { if (!from) from = r.ms; if (!o.in) { o.in = r.t; o.shop = r.shop; } o.out = ''; } else { if (from) o.min += Math.round((r.ms - from) / 6e4); from = 0; o.out = r.t; if (!o.shop) o.shop = r.shop; } });
+  const today = day === dxb_(now).slice(0, 10); o.open = !!from && today; o.forgot = !!from && !today; if (o.open) o.min += Math.round((now - from) / 6e4);
+  o.late = !!o.in && new Date(day + 'T00:00:00Z').getUTCDay() !== 0 && o.in > ATT_LATE[o.shop]; return o;
+}
+function attState_(q, me) {
+  const now = Date.now(), today = dxb_(now).slice(0, 10), R = attRows_(), mine = R.filter(r => r.who === me.name), days = mine.map(r => r.day).filter((d, i, a) => a.indexOf(d) === i && d >= dxb_(now - 12096e5).slice(0, 10)).sort().reverse(), req = r => ({ id: r.id, who: r.who, day: r.day, t: r.t, kind: r.kind, shop: r.shop, why: r.why });
+  const o = { ok: true, today: attDay_(mine, today, now), day: today, days: days.map(d => attDay_(mine, d, now)).filter(d => d.in || d.out), wait: mine.filter(r => r.st === 'wait').map(req) };
+  if (me.level === 'Super admin') {
+    const day = /^\d{4}-\d\d-\d\d$/.test(q.day || '') && q.day < today ? q.day : today, P = people_().filter(x => x.on && x.level && x.pin).map(x => ({ name: x.name, shop: x.shops[0] || '' }));
+    R.forEach(r => { if (r.day === day && !P.some(p => p.name === r.who)) P.push({ name: r.who, shop: r.shop }); });
+    o.team = { day: day, people: P.map(p => Object.assign(attDay_(R.filter(r => r.who === p.name), day, now), { name: p.name, home: p.shop })), wait: R.filter(r => r.st === 'wait').map(req) };
+  }
+  return o;
+}
+function attAction_(q, me) {
+  const no = (e, m) => ({ ok: false, error: e, msg: m || '' }), add = (ms, kind, shop, m, st, why) => { const d = dxb_(ms); tab_('Attendance').appendRow([Utilities.getUuid(), new Date(ms).toISOString(), "'" + d.slice(0, 10), "'" + d.slice(11, 16), cell_(me.name), kind, shop, m, st, why, '']); };
+  if (q.action === 'att') return attState_(q, me);
+  const kind = q.kind === 'Out' ? 'Out' : 'In';
+  if (q.action === 'attMark') {
+    const a = Number(q.lat), b = Number(q.lng), acc = Number(q.acc); if (q.lat == null || q.lng == null || !isFinite(a) || !isFinite(b) || Math.abs(a) > 90 || !(acc >= 0)) return no('missing', 'Your phone did not give a location. Try again.');
+    const near = SHOPS.map(s => ({ s: s, m: Math.round(dist_(a, b, ATT_AT[s][0], ATT_AT[s][1])) })).sort((x, y) => x.m - y.m)[0], far = near.m < 1000 ? near.m + ' m' : (near.m / 1000).toFixed(1) + ' km';
+    if (near.m > ATT_M && near.m - acc <= ATT_M || near.m <= ATT_M && acc > 1000) return no('not exact', 'Your phone is not sure where you are. Turn on Wi-Fi and Precise Location, then try again.');
+    if (near.m > ATT_M) return no('far', 'You are not at the shop. You are ' + far + ' from ' + near.s + '.');
+    return locked_(() => { const now = Date.now(), t = attDay_(attRows_().filter(r => r.who === me.name), dxb_(now).slice(0, 10), now); if (t.open === (kind === 'In')) return Object.assign(attState_(q, me), { same: true }); add(now, kind, near.s, near.m, '', ''); SpreadsheetApp.flush(); return attState_(q, me); });
+  }
+  if (q.action === 'attAsk') {
+    const ms = /^\d{4}-\d\d-\d\d$/.test(q.day || '') && /^\d\d:\d\d$/.test(q.time || '') ? Date.parse(q.day + 'T' + q.time + ':00+04:00') : NaN;
+    if (!ms || SHOPS.indexOf(q.shop) < 0 || ATT_WHY.indexOf(q.why) < 0) return no('missing');
+    if (ms > Date.now() + 6e4) return no('time', 'This time is in the future.'); if (Date.now() - ms > 6048e5) return no('time', 'Only the last 7 days.');
+    return locked_(() => { const W = attRows_().filter(r => r.who === me.name && r.st === 'wait'); if (W.length >= 6) return no('enough', 'You have 6 requests waiting. Wait until they are answered.'); if (!W.some(r => r.ms === ms && r.kind === kind)) add(ms, kind, q.shop, '', 'wait', q.why); SpreadsheetApp.flush(); return attState_(q, me); });
+  }
+  if (q.action === 'attDecide') {
+    if (me.level !== 'Super admin') return no('not allowed');
+    return locked_(() => { const i = rows_('Attendance', 9).findIndex(r => r[0] === String(q.id) && r[8] === 'wait'); if (i < 0) return no('done'); const g = tab_('Attendance'); g.getRange(i + 2, 9).setValue(q.yes === true ? 'ok' : 'no'); g.getRange(i + 2, 11).setValue(cell_(me.name)); SpreadsheetApp.flush(); return attState_(q, me); });
+  }
+  return no('unknown action');
+}
 
 /* Users app: Super admin + admin code (unlocked for 10 minutes, longer while in use) */
 function userAction_(q, me, s, t) {
