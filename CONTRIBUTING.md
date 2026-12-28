@@ -4,7 +4,7 @@ Changes are collected and go live together as one version. Nothing goes to `main
 
 ## Version numbers
 
-`MAJOR.MINOR.PATCH`, for example `1.2.1`. The tag has a `v` in front: `v1.2.1`.
+`MAJOR.MINOR.PATCH`, for example `1.2.1`. Each version is one commit on `main` named `Release 1.2.1`, made by the tool. Do not write that name by hand.
 
 | Number | Goes up when | Example |
 |---|---|---|
@@ -13,7 +13,8 @@ Changes are collected and go live together as one version. Nothing goes to `main
 | PATCH | Only an urgent fix between two updates | 1.1.0 > 1.1.1 |
 
 - A number is never used twice, also after a rollback.
-- A tag is never moved or deleted.
+- The history of `main` is never rewritten: no force push.
+- GitHub tags are optional: Releases > Draft a new release > tag `v1.2.1` on the release commit. The tool does not need them.
 - The page, the team script and the stock script belong together. The table in `CHANGELOG.md` says which ones.
 
 Urgent means: people cannot log in, check in or count, data is wrong or lost, or there is a security hole. Everything else waits.
@@ -28,7 +29,7 @@ Urgent means: people cannot log in, check in or count, data is wrong or lost, or
 6. **Release.** If the team script changed, deploy it first and write its new version number in the table. Then:
 
        python3 tools/version.py release 1.1.0
-       git push --atomic origin main next v1.1.0
+       git push --atomic origin main next
 
 7. **Check** the live page: log in, and open each app that changed.
 
