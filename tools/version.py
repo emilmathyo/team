@@ -3,7 +3,7 @@
 
   version.py check                      is everything ready?
   version.py staging ../team-staging [../stock-count]   make the staging files from this folder
-  version.py release 1.1.0              next becomes main, with a tag
+  version.py release 1.1.0              next becomes main, as the commit "Release 1.1.0"
   version.py release 1.1.1 --fix        an urgent fix that is already on main
   version.py rollback 1.0.0             main becomes the files of an old version again
 """
@@ -14,6 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PAGE = ['index.html', 'guide.js', 'sw.js', 'config.js', 'manifest.webmanifest', 'logo.png', 'icon-192.png', 'icon-512.png', 'stock', 'apps-script']
 LIVE_SHEET = '1wYw5ZGmlKcV8fbXvN0JA6eQzMk5pdNB659lEdXBHbJg'
 STAGING_SHEET = '1blBjpBxlLYTSH_dI1Wz19rwQUpB9WmRzVK712J6A5nM'
+FIRST = 'a8a9d2bf25c986b5e064b6b5992c3f295a6d67a5'  # version 1.0.0, from before this tool
 
 
 def stop(t): sys.exit('STOP: ' + t)
@@ -24,7 +25,13 @@ def git(*a, ok=False):
 def num(v):
     if not re.fullmatch(r'\d+\.\d+\.\d+', v): stop(v + ' is not a version like 1.2.0')
     return tuple(map(int, v.split('.')))
-def versions(): return sorted(num(t[1:]) for t in git('tag', '-l', 'v*').split())
+def versions():
+    """version > commit. A version is the commit "Release 1.1.0" on main"""
+    found = {(1, 0, 0): FIRST}
+    for l in git('log', 'main', '--format=%H %s').splitlines():
+        m = re.fullmatch(r'(\w+) Release (\d+\.\d+\.\d+)', l)
+        if m: found.setdefault(num(m[2]), m[1])
+    return found
 def swap(t, a, b):
     if t.count(a) != 1: stop(f'expected one time, found {t.count(a)}: {a[:80]}')
     return t.replace(a, b)
@@ -78,7 +85,7 @@ def staging(out, stock=None):
 
 def clean():
     if git('status', '--porcelain'): stop('there are changes that are not committed')
-    git('fetch', '-q', '--tags', 'origin')
+    git('fetch', '-q', 'origin')
     for b in ('main', 'next'):
         if not git('rev-parse', '-q', '--verify', b, ok=True): git('branch', b, 'origin/' + b)
         if not git('merge-base', '--is-ancestor', 'origin/' + b, b, ok=True): stop(f'{b} is behind GitHub. Pull first')
@@ -86,27 +93,27 @@ def clean():
 
 def release(v, fix=False):
     clean()
-    if versions() and num(v) <= versions()[-1]: stop(f'{v} is not higher than the last version')
+    if num(v) <= max(versions()): stop(f'{v} is not higher than the last version')
     if fix:
-        git('checkout', '-q', 'main'); check(v); git('tag', '-a', 'v' + v, '-m', 'Version ' + v)
+        git('checkout', '-q', 'main'); check(v); git('commit', '-q', '--allow-empty', '-m', 'Release ' + v)
         git('checkout', '-q', 'next')
         if not git('merge', '-q', '--no-edit', 'main', ok=True):
-            stop(f'v{v} is tagged on main. Now solve the conflicts on next, commit, and push main, next and v{v}')
+            stop(f'{v} is ready on main. Now solve the conflicts on next, commit, and push main and next')
     else:
         if not git('merge-base', '--is-ancestor', 'main', 'next', ok=True): stop('main has something that next does not have. Merge main into next first')
         git('checkout', '-q', 'next'); check(v)
         c = git('commit-tree', 'next^{tree}', '-p', 'main', '-p', 'next', '-m', 'Release ' + v)
-        git('checkout', '-q', 'main'); git('merge', '-q', '--ff-only', c); git('tag', '-a', 'v' + v, '-m', 'Version ' + v)
+        git('checkout', '-q', 'main'); git('merge', '-q', '--ff-only', c)
         git('checkout', '-q', 'next'); git('merge', '-q', '--ff-only', 'main')
-    print(f'Ready. To put it live:\n  git push --atomic origin main next v{v}')
+    print(f'Ready. To put it live:\n  git push --atomic origin main next')
 
 
 def rollback(v):
     clean()
-    if num(v) not in versions(): stop(f'there is no version {v}')
+    c = versions().get(num(v)) or stop(f'there is no version {v}')
     git('checkout', '-q', 'main')
     git('rm', '-rq', '--', *[p for p in PAGE if (ROOT / p).exists()])
-    git('checkout', 'v' + v, '--', *[p for p in PAGE if git('cat-file', '-e', f'v{v}:{p}', ok=True)])
+    git('checkout', c, '--', *[p for p in PAGE if git('cat-file', '-e', f'{c}:{p}', ok=True)])
     if not git('status', '--porcelain'): stop(f'live is already {v}')
     line = f'- {datetime.date.today()}: live went back to {v}'
     def note():

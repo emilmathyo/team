@@ -8,6 +8,8 @@ All versions of the team page, newest first. How the numbers work: [CONTRIBUTING
 |---|---|---|---|
 | 1.0.0 | 2026-12-28 | 15 | `085f691` |
 
+The page of a version is the commit `Release` with that number on `main`. For 1.0.0 it is `a8a9d2b`.
+
 ## Rollbacks
 
 None.

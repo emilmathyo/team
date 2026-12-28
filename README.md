@@ -30,7 +30,7 @@ The page never talks to Odoo. It calls the team script, and the script talks to 
 | `main` | What is live now. A push here changes the live page |
 | `next` | The next version. All work goes here |
 
-Each version has a tag: `v1.0.0`, `v1.1.0` and so on.
+Each version is one commit on `main` named `Release 1.1.0`. Version 1.0.0 is the commit `a8a9d2b`.
 
 ## Staging
 
