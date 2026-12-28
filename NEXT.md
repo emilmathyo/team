@@ -9,3 +9,4 @@ Nothing yet.
 ## Ready to test
 
 - Settings shows the version number of the page
+- Team script: "Connect to Odoo" and "Test the connection" ask Google for a missing permission first, instead of showing an error
