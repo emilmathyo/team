@@ -24,7 +24,7 @@ Urgent means: people cannot log in, check in or count, data is wrong or lost, or
 1. **Collect.** Write each request in `NEXT.md` on the branch `next`, under "Requested".
 2. **Build.** Work on `next`. When something is ready, move it to "Ready to test".
 3. **Prepare.** Set `VERSION` in `index.html`. Move the list from `NEXT.md` to a new part in `CHANGELOG.md`, and add the row in its table.
-4. **Test.** `python3 tools/version.py staging ../team-staging`, push that repository, and test on staging. If a script changed, update the staging script too.
+4. **Test.** `python3 tools/version.py staging ../team-staging`, push that repository, and test on staging. If a script changed, update the staging script too. Log in as Test Admin (super admin, also has the button "Check and add") or Test User (level Team). Their PINs are in the Users tab of the staging stock sheet, never here.
 5. **Approve.** The owner says yes. No release without it.
 6. **Release.** If the team script changed, deploy it first and write its new version number in the table. Then:
 

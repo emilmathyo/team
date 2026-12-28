@@ -74,7 +74,7 @@ def staging(out, stock=None):
     p = out / 'stock/index.html'; p.write_text(swap(p.read_text(), '</head>', bar))
     p = out / 'manifest.webmanifest'; p.write_text(swap(swap(p.read_text(), '"mathyo tyres team"', '"mathyo tyres team STAGING"'), '"mathyo team"', '"STAGING"'))
     g = (ROOT / 'apps-script/team-script-live.gs').read_text()
-    (out / 'apps-script/team-script-staging.gs').write_text(swap(swap(g, "const ENV = 'live'", "const ENV = 'staging'"), LIVE_SHEET, STAGING_SHEET))
+    (out / 'apps-script/team-script-staging.gs').write_text(swap(swap(swap(g, "const ENV = 'live'", "const ENV = 'staging'"), LIVE_SHEET, STAGING_SHEET), "const CHECKER = 'Emil'", "const CHECKER = 'Test Admin'"))
     if stock: (out / 'apps-script/stock-script-staging.gs').write_text(swap((pathlib.Path(stock) / 'apps-script/Code.gs').read_text(), LIVE_SHEET, STAGING_SHEET))
     live = re.findall(r'macros/s/([\w-]+)/exec', (ROOT / 'config.js').read_text()) + [LIVE_SHEET]
     for f in out.rglob('*'):
