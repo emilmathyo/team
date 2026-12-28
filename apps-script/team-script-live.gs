@@ -1116,23 +1116,24 @@ function audSave_(F, deep, from, bad) {
   s.clearContents(); if (s.getMaxRows() < keep.length + 1) s.insertRowsAfter(s.getMaxRows(), keep.length + 1 - s.getMaxRows()); const g = s.getRange(1, 1, keep.length + 1, w); g.setNumberFormat('@'); g.setValues([AUD_TAB].concat(keep.map(r => r.map(x => x == null ? '' : x)))); return { fresh: fresh, solved: solved };
 }
 /* who sees what. Super admin: everything. Administrator with the app Auditor: urgent points of his shops, also accounting.
-   Team with the app Auditor: urgent points of their shop, no accounting. Everybody else: only what they were asked to fix, never accounting. */
+   Team with the app Auditor: urgent points of their shop, no accounting. Everybody else: only what is assigned to them, never accounting.
+   A point that is assigned to one person is hidden from the rest of the team. Managers still find it under Assigned. */
 const audCos_ = u => Object.keys(AUD_SHOP).filter(c => u.shops.indexOf(AUD_SHOP[c]) >= 0);
 function audSee_(u) {
   if (u.apps.indexOf('Odoo') < 0) return () => false; if (u.level === 'Super admin') return () => true;
   const cos = audCos_(u), app = u.apps.indexOf('Auditor') >= 0, adm = app && u.level === 'Manager';
-  return r => { if (r[14] === 'ok' && !adm) return false; const team = AUD_TEAM.indexOf(r[2]) >= 0; if (!team && !adm) return false; return (app && cos.indexOf(r[1]) >= 0 && Number(r[3]) >= AUD_LEVEL) || (team && r[18] === u.name); };
+  return r => { if (r[14] === 'ok' && !adm) return false; const team = AUD_TEAM.indexOf(r[2]) >= 0; if (!team && !adm) return false; if (r[14] === 'open' && r[18] && r[18] !== u.name && !adm) return false; return (app && cos.indexOf(r[1]) >= 0 && Number(r[3]) >= AUD_LEVEL) || r[18] === u.name; };
 }
 const audBoss_ = u => u.level === 'Super admin' || (u.level === 'Manager' && u.apps.indexOf('Auditor') >= 0);
-/* the people who can be asked: level Team, with a shop */
-function audPeople_() { const o = {}; Object.keys(AUD_SHOP).forEach(c => { o[c] = users_().filter(u => u.set && u.level === 'Team' && u.apps.indexOf('Odoo') >= 0 && u.shops.indexOf(AUD_SHOP[c]) >= 0).map(u => u.name); }); return o; }
+/* the people a point can be assigned to: everybody with the app Odoo and this shop, super admins always. acc = accounting points: only managers of the Auditor */
+function audPeople_(acc) { const o = {}, rank = u => audBoss_(u) ? 0 : u.level === 'Manager' ? 1 : 2; Object.keys(AUD_SHOP).forEach(c => { o[c] = users_().filter(u => u.set && ['Super admin', 'Manager', 'Team'].indexOf(u.level) >= 0 && u.apps.indexOf('Odoo') >= 0 && (u.level === 'Super admin' || u.shops.indexOf(AUD_SHOP[c]) >= 0) && (!acc || audBoss_(u))).sort((a, b) => rank(a) - rank(b) || (a.name < b.name ? -1 : 1)).map(u => u.name); }); return o; }
 /* for the home page: how many points are open, and what somebody asked */
-function audFix_(u) { const see = audSee_(u), R = rows_('Audit', AUD_TAB.length), O = R.filter(r => r[14] === 'open' && see(r)), M = O.filter(r => r[18] === u.name); return { tab: u.level === 'Super admin' || u.apps.indexOf('Auditor') >= 0 || R.some(r => r[18] === u.name && see(r)), n: O.filter(r => Number(r[3]) >= 3 || r[18] === u.name).length, ask: M.length, by: uniq_(M.map(r => r[19])).join(' and ') }; }
+function audFix_(u) { const see = audSee_(u), R = rows_('Audit', AUD_TAB.length), O = R.filter(r => r[14] === 'open' && see(r)), M = O.filter(r => r[18] === u.name); return { tab: u.level === 'Super admin' || u.apps.indexOf('Auditor') >= 0 || R.some(r => r[18] === u.name && see(r)), n: O.filter(r => r[18] ? r[18] === u.name : Number(r[3]) >= 3).length, ask: M.length, by: uniq_(M.map(r => r[19])).join(' and ') }; }
 function audAction_(q, me) {
   const see = audSee_(me), boss = audBoss_(me), find = () => rows_('Audit', AUD_TAB.length).map((r, i) => ({ r: r, n: i + 2 })).filter(x => x.r[0] === String(q.key) && see(x.r))[0], put = (n, c, v) => tab_('Audit').getRange(n, c, 1, v.length).setValues([v.map(x => cell_(String(x)))]); let told = null;
   if (q.action === 'auditRun') { if (!boss) return { ok: false, error: 'not allowed' }; audTriggers_(); const r = audRun_(q.deep === true); if (r.s === 'busy') return { ok: false, error: 'audit busy' }; }
   if (q.action === 'auditMark') { if (!boss) return { ok: false, error: 'not allowed' }; const e = locked_(() => { const x = find(); if (!x) return 'gone'; const ok = q.right === true; put(x.n, 15, [ok ? 'ok' : 'open', cut_(q.note, 200), ok ? me.name : '', ok ? now_() : '']); log_(me.name, ok ? 'Auditor: not a mistake' : 'Auditor: open again', x.r[4]); return ''; }); if (e) return { ok: false, error: e }; }
-  if (q.action === 'auditAsk') { if (!boss) return { ok: false, error: 'not allowed' }; const e = locked_(() => { const x = find(), who = String(q.who || ''); if (!x || x.r[14] !== 'open') return 'gone'; if (AUD_TEAM.indexOf(x.r[2]) < 0 || (who && (audPeople_()[x.r[1]] || []).indexOf(who) < 0)) return 'not allowed'; put(x.n, 19, who ? [who, me.name, now_()] : ['', '', '']); return ''; }); if (e) return { ok: false, error: e }; }
+  if (q.action === 'auditAsk') { if (!boss) return { ok: false, error: 'not allowed' }; const e = locked_(() => { const x = find(), who = String(q.who || ''); if (!x || x.r[14] !== 'open') return 'gone'; if (who && (audPeople_(AUD_TEAM.indexOf(x.r[2]) < 0)[x.r[1]] || []).indexOf(who) < 0) return 'not allowed'; put(x.n, 19, who ? [who, me.name, now_()] : ['', '', '']); log_(me.name, who ? 'Auditor: assigned to ' + who : 'Auditor: not assigned any more', x.r[4]); return ''; }); if (e) return { ok: false, error: e }; }
   if (q.action === 'auditNote') { const e = locked_(() => { const x = find(); if (!x) return 'gone'; const t = cut_(q.note, 300); put(x.n, 22, [t ? me.name + ': ' + t : '']); return ''; }); if (e) return { ok: false, error: e }; }
   if (q.action === 'auditDone') { // somebody says it is fixed: Odoo is read again, and only Odoo decides
     const x = find(); if (!x) return { ok: false, error: 'gone' };
@@ -1141,7 +1142,7 @@ function audAction_(q, me) {
   }
   const all = rows_('Audit', AUD_TAB.length).filter(see); if (!boss && me.apps.indexOf('Auditor') < 0 && !all.length && !told) return { ok: false, error: 'not allowed' };
   const R = boss ? rows_('Audit runs', AUD_RUNS.length) : rows_('Audit runs', 4).map(r => r.concat(['', '', '', ''])), W = R.filter(r => r[7]).pop(), codes = uniq_(all.map(r => r[2])), rules = {}; codes.forEach(c => { if (AUD_RULES[c]) rules[c] = AUD_RULES[c].concat(AUD_RULES[c].length < 5 ? [''] : [], [AUD_TEAM.indexOf(c) >= 0]); });
-  return { ok: true, told: told, boss: boss, sup: me.level === 'Super admin', cos: (me.level === 'Super admin' ? Object.keys(AUD_CO) : uniq_(audCos_(me).concat(all.map(r => r[1])))).map(Number), people: boss ? audPeople_() : {}, odoo: PropertiesService.getScriptProperties().getProperty('URL') || '', rules: rules, auto: !boss || ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'auditSunday'),
+  return { ok: true, told: told, boss: boss, sup: me.level === 'Super admin', cos: (me.level === 'Super admin' ? Object.keys(AUD_CO) : uniq_(audCos_(me).concat(all.map(r => r[1])))).map(Number), people: boss ? audPeople_() : {}, acct: boss ? audPeople_(true) : {}, odoo: PropertiesService.getScriptProperties().getProperty('URL') || '', rules: rules, auto: !boss || ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'auditSunday'),
     runs: R.slice(-12).reverse().map(r => ({ at: r[0], kind: r[1], found: r[3], bad: boss ? r[6] : '' })), week: W ? Object.assign(JSON.parse(W[7]), { at: W[0] }) : null,
     list: all.map(r => ({ key: r[0], co: Number(r[1]), code: r[2], sev: Number(r[3]), doc: r[4], model: r[5], rec: r[6], partner: r[7], amt: Number(r[8]) || 0, date: r[9], d: r[10], by: boss ? r[11] : '', first: r[12], st: r[14], who: r[16], done: r[17], ask: r[18], askBy: r[19], askAt: r[20], note: r[21], tryBy: r[22], tryAt: r[23] })) };
 }
